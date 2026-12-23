@@ -1,4 +1,3 @@
-// Package rules installs OpenGrep rule repositories and composes selected rules.
 package rules
 
 import (

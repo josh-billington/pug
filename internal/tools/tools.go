@@ -1,4 +1,3 @@
-// Package tools locates scanner executables installed by the user or by Pug.
 package tools
 
 import (
@@ -8,7 +7,6 @@ import (
 	"path/filepath"
 )
 
-// ZAPImage is the image exercised by the live ZAP integration test.
 const ZAPImage = "ghcr.io/zaproxy/zaproxy@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af"
 
 func Home() (string, error) {
@@ -25,8 +23,6 @@ func Home() (string, error) {
 	return filepath.Join(home, ".local", "share", "pug"), nil
 }
 
-// IsolatedEnv points HOME at dir for tools that write state there, or returns nil to inherit the
-// environment. naabu writes config under HOME (XDG_CONFIG_HOME on Linux) and reads cloud upload settings.
 func IsolatedEnv(tool, dir string) []string {
 	if tool != "naabu" {
 		return nil
@@ -34,7 +30,6 @@ func IsolatedEnv(tool, dir string) []string {
 	return append(os.Environ(), "HOME="+dir, "XDG_CONFIG_HOME="+dir, "DISABLE_CLOUD_UPLOAD=true", "PDCP_API_KEY=")
 }
 
-// LookPath preserves PATH precedence and only falls back for bare tool names.
 func LookPath(name string) (string, error) {
 	path, err := exec.LookPath(name)
 	if err == nil || filepath.Base(name) != name {

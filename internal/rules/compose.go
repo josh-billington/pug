@@ -304,8 +304,6 @@ func (c *composer) addPack(source Source, spec string) error {
 	return nil
 }
 
-// addEntry adds the rule a "path:id" profile entry names. Profiles list
-// some files with the other of .yaml and .yml, so both are tried.
 func addEntry(entry string, addFile func(string, func(string) bool) (bool, error)) (bool, error) {
 	i := strings.LastIndex(entry, ":")
 	if i <= 0 {

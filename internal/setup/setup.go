@@ -1,4 +1,3 @@
-// Package setup installs missing scanners without requiring a system package manager.
 package setup
 
 import (
@@ -23,7 +22,6 @@ var NativeTools = []string{"gitleaks", "actionlint", "opengrep", "trivy", "nucle
 
 var RepositoryTools = []string{"gitleaks", "actionlint", "opengrep", "trivy"}
 
-// OptionalTools back opt-in checks and install only when named with --tools.
 var OptionalTools = []string{"trufflehog", "naabu"}
 
 type Options struct {
@@ -188,7 +186,6 @@ func nextStep(selected []string) string {
 		}
 	}
 	if len(checks) > 0 {
-		// Optional checks stay out of the suggestion once every default is ready.
 		selection := ""
 		if defaults != len(scanner.RepositoryChecks) {
 			selection = " -c " + strings.Join(checks, ",")
@@ -276,7 +273,6 @@ func (e engine) installTool(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Keep Python and tool environments under Pug's home, without project config.
 	env := os.Environ()
 	for key, value := range map[string]string{
 		"UV_CACHE_DIR":          filepath.Join(e.home, "cache"),
@@ -303,5 +299,4 @@ func (e engine) installTool(ctx context.Context, name string) (string, error) {
 	return filepath.Join(e.home, "bin", "schemathesis"), nil
 }
 
-// detailLimit bounds tool output echoed into setup results.
 const detailLimit = 300

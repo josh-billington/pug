@@ -331,7 +331,6 @@ func TestRealPortScan(t *testing.T) {
 		t.Fatalf("real naabu did not report only %s:\n%s", want, data)
 	}
 	t.Logf("ports: %d findings, tool %s", len(r.Findings()), r.Checks[0].Version)
-	// Nothing answers on the closed port, so expecting it must not pass as clean.
 	if down := scan(closed); down.Complete || down.Checks[0].Status != "failed" {
 		data, _ := json.MarshalIndent(down, "", "  ")
 		t.Fatalf("scan with no expected port answering was reported complete:\n%s", data)
@@ -372,7 +371,6 @@ func TestRealApplicationScanners(t *testing.T) {
 	}
 }
 
-// TestRealZAP requires Docker Desktop so the container can reach the host fixture.
 func TestRealZAP(t *testing.T) {
 	image := os.Getenv("PUG_TEST_ZAP_IMAGE")
 	if image == "" {
@@ -418,10 +416,6 @@ func TestRealZAP(t *testing.T) {
 	t.Logf("zap: %d findings from %d live requests; scanner exit %d; evidence %s", len(r.Findings()), requests.Load(), r.Checks[0].ExitCode, r.Checks[0].EvidenceSHA256)
 }
 
-// TestZAPWorkspaceCleanup has the ZAP image's own user create a locked
-// directory in the bind mount, which the host cannot remove (on Linux it is
-// owned by uid 1000; on any host its 0500 mode blocks unlinking), then checks
-// the container cleanup fallback removes it without touching the private parent.
 func TestZAPWorkspaceCleanup(t *testing.T) {
 	image := os.Getenv("PUG_TEST_ZAP_IMAGE")
 	if image == "" {
@@ -449,8 +443,6 @@ func TestZAPWorkspaceCleanup(t *testing.T) {
 		t.Fatalf("seed container failed (exit %d): %s", seed.ExitCode, seed.Stderr)
 	}
 	if err := os.RemoveAll(temp); err == nil {
-		// Docker Desktop's file sharing maps container-written files to the host
-		// user and keeps their modes virtual, so the host can always remove them.
 		t.Skip("host removed the container-created directory; run against a native Linux Docker daemon as a non-root uid other than 1000")
 	}
 	info, err := os.Stat(temp)

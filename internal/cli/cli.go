@@ -1,4 +1,3 @@
-// Package cli exposes the agent-friendly command line.
 package cli
 
 import (
@@ -171,7 +170,6 @@ func scanCommand(name, kind, version string) *cobra.Command {
 	flags.StringVarP(&output, "output", "o", "", "Also atomically save the report to this file (mode 0600)")
 	failOnDefault := "high"
 	if kind == "net" {
-		// Every net finding is a medium policy deviation; failing on it is the point of the scan.
 		failOnDefault = "medium"
 	}
 	flags.StringVar(&failOn, "fail-on", failOnDefault, "Minimum finding severity that fails the command, or none")

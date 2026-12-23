@@ -86,7 +86,6 @@ type sarifRegion struct {
 	StartLine int `json:"startLine"`
 }
 
-// Code scanning buckets security-severity: critical above 9.0, high 7.0-8.9, medium 4.0-6.9, low 0.1-3.9.
 var sarifSeverity = map[string]struct{ level, score string }{
 	"critical": {"error", "9.5"},
 	"high":     {"error", "8.0"},
@@ -109,7 +108,6 @@ func writeSARIF(w io.Writer, r Report) error {
 		Runs:    []sarifRun{},
 	}
 	for _, check := range r.Checks {
-		// Code scanning closes alerts missing from a category it analyzed, so an incomplete check gets no run.
 		if check.Status != "completed" {
 			continue
 		}
@@ -128,7 +126,6 @@ func writeSARIF(w io.Writer, r Report) error {
 		}
 		rules := map[string]seenRule{}
 		for _, finding := range check.Findings {
-			// Code scanning keys rules by tool and ID across categories, and every run's tool is pug.
 			id := finding.Tool + "/" + finding.Rule
 			mapped := severityOf(finding.Severity)
 			rule, seen := rules[id]

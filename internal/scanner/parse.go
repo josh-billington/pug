@@ -80,7 +80,6 @@ func parseSARIF(data []byte, tool string) ([]report.Finding, error) {
 			}
 		}
 		severities := map[string]string{}
-		// OpenGrep results carry no level; the rule's default level holds its severity.
 		levels := map[string]string{}
 		for _, rule := range run.Tool.Driver.Rules {
 			levels[rule.ID] = rule.DefaultConfiguration.Level
@@ -136,7 +135,6 @@ func parseSARIF(data []byte, tool string) ([]report.Finding, error) {
 		}
 	}
 	if warnings > 0 {
-		// Notification text can quote target source, so the reason gives only the count.
 		return findings, partialCoverage(fmt.Sprintf("scanner reported %d warnings, such as target files it could only partly parse; coverage of those files is partial", warnings))
 	}
 	return findings, nil
@@ -152,7 +150,6 @@ func parseActionlint(data []byte) ([]report.Finding, error) {
 	if err := json.Unmarshal(data, &items); err != nil {
 		return nil, fmt.Errorf("decode actionlint JSON: %w", err)
 	}
-	// actionlint emits null when no diagnostics are found.
 	findings := []report.Finding{}
 	for _, item := range items {
 		if item.Message == "" || item.Kind == "" {
@@ -199,7 +196,6 @@ func parseNuclei(data []byte) ([]report.Finding, error) {
 	return findings, lines.Err()
 }
 
-// parseTruffleHog keeps only metadata; each JSON line carries the secret in Raw, RawV2, and Redacted.
 func parseTruffleHog(data []byte) ([]report.Finding, error) {
 	findings := []report.Finding{}
 	lines := bufio.NewScanner(bytes.NewReader(data))
@@ -236,8 +232,6 @@ func parseTruffleHog(data []byte) ([]report.Finding, error) {
 	return findings, lines.Err()
 }
 
-// parseNaabu reports open ports outside expected. An expected port must answer, because a down
-// or filtered host produces the same empty output as a host with every port closed.
 func parseNaabu(data []byte, target string, expected map[int]bool) ([]report.Finding, error) {
 	findings := []report.Finding{}
 	seen, answered := map[int]bool{}, false

@@ -7,14 +7,11 @@ import (
 	"time"
 )
 
-// removalBackoff bounds how long cleanup waits for Docker's own --rm removal
-// (about 4.5s in total) before declaring the container's absence unconfirmed.
 var removalBackoff = []time.Duration{
 	100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond,
 	800 * time.Millisecond, time.Second, time.Second, time.Second,
 }
 
-// RemoveContainer accepts Docker's automatic --rm cleanup only after verifying absence.
 func RemoveContainer(ctx context.Context, executor Executor, name string) error {
 	return removeContainer(ctx, executor, name, removalBackoff)
 }
@@ -24,8 +21,6 @@ func removeContainer(ctx context.Context, executor Executor, name string, backof
 	if removed.Err == nil && removed.ExitCode == 0 {
 		return nil
 	}
-	// docker run --rm races this call: the container may already be gone or mid-removal.
-	// Only those outcomes justify waiting; any other failure gets a single absence check.
 	stderr := strings.ToLower(string(removed.Stderr))
 	if !strings.Contains(stderr, "no such container") && !strings.Contains(stderr, "already in progress") {
 		backoff = nil

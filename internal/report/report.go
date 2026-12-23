@@ -1,4 +1,3 @@
-// Package report defines the evidence contract consumed by humans and coding agents.
 package report
 
 import (
@@ -29,32 +28,26 @@ type Finding struct {
 }
 
 type Check struct {
-	Name           string    `json:"name"`
-	Tool           string    `json:"tool"`
-	Version        string    `json:"version,omitempty"`
-	Status         string    `json:"status"`
-	Reason         string    `json:"reason,omitempty"`
-	Command        []string  `json:"command,omitempty"`
-	StartedAt      time.Time `json:"started_at"`
-	DurationMS     int64     `json:"duration_ms"`
-	ExitCode       int       `json:"exit_code"`
-	EvidenceSHA256 string    `json:"evidence_sha256,omitempty"`
-	// Rules is set for checks that run a composed rules config.
-	Rules    *RuleProvenance `json:"rules,omitempty"`
-	Findings []Finding       `json:"findings"`
+	Name           string          `json:"name"`
+	Tool           string          `json:"tool"`
+	Version        string          `json:"version,omitempty"`
+	Status         string          `json:"status"`
+	Reason         string          `json:"reason,omitempty"`
+	Command        []string        `json:"command,omitempty"`
+	StartedAt      time.Time       `json:"started_at"`
+	DurationMS     int64           `json:"duration_ms"`
+	ExitCode       int             `json:"exit_code"`
+	EvidenceSHA256 string          `json:"evidence_sha256,omitempty"`
+	Rules          *RuleProvenance `json:"rules,omitempty"`
+	Findings       []Finding       `json:"findings"`
 }
 
-// RuleProvenance identifies the rules a check ran. Two reports whose
-// provenance differs ran different rules, so a missing finding proves nothing.
 type RuleProvenance struct {
-	Specs []string `json:"specs"`
-	// Packs maps each rule pack used to its installed commit.
-	Packs map[string]string `json:"packs,omitempty"`
-	Rules int               `json:"rules"`
-	// Unresolved lists profile entries that name no installed rule.
-	Unresolved []string `json:"unresolved,omitempty"`
-	// SHA256 is the digest of the composed rules config.
-	SHA256 string `json:"sha256"`
+	Specs      []string          `json:"specs"`
+	Packs      map[string]string `json:"packs,omitempty"`
+	Rules      int               `json:"rules"`
+	Unresolved []string          `json:"unresolved,omitempty"`
+	SHA256     string            `json:"sha256"`
 }
 
 type CoverageGap struct {
@@ -185,7 +178,6 @@ func writeText(w io.Writer, r Report) error {
 	return err
 }
 
-// Save replaces a report atomically and never follows an existing destination symlink.
 func Save(path string, r Report, format string) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".pug-report-*")
 	if err != nil {

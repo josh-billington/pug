@@ -20,6 +20,18 @@ run these commands from the repository root. you need go 1.25 or newer and `make
 
 	the build creates `bin/pug`.
 
+## link every comment
+
+every comment in a go file needs an `http://` or `https://` link. one link covers a block of adjacent comment lines. delete a comment that has no link. only `//go:` directives are exempt.
+
+a test enforces this, so `go test ./...`, `make check`, and CI all fail on a comment without a link. to run it alone:
+
+```sh
+go test ./internal/commentlint
+```
+
+it reports the file and line of each comment without a link. it skips `vendor`, `testdata`, and directories that start with a dot.
+
 ## run scanner integration tests
 
 run the installed scanners against temporary test fixtures:
