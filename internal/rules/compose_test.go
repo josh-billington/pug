@@ -483,3 +483,50 @@ func TestComposeRejectsDuplicateRuleIDsInAFile(t *testing.T) {
 		t.Fatalf("error = %v, want the file with duplicate IDs named", err)
 	}
 }
+
+func TestComposeSecurityProfileSelectsByCategory(t *testing.T) {
+	entry := func(id, metadata string) string {
+		return "  - id: " + id + "\n    languages: [go]\n    severity: ERROR\n    message: m\n    pattern: f()\n" + metadata
+	}
+	security := "    metadata:\n      category: security\n"
+	style := "    metadata:\n      category: best-practice\n"
+	mixed := fstest.MapFS{
+		"go/a.yaml": {Data: []byte("rules:\n" + entry("risky", security) + entry("style", style) + entry("unlabelled", ""))},
+		"go/b.yaml": {Data: []byte("rules:\n" + entry("b", style))},
+	}
+	compose := func(files fstest.MapFS, profile string) (Ruleset, error) {
+		return Compose([]Source{{Spec: Spec{Kind: PackSpec, Name: "team", Profile: profile}, Name: "team", Files: files}})
+	}
+	filtered, err := compose(mixed, SecurityProfile)
+	if err != nil || filtered.Provenance.Rules != 1 || !strings.Contains(string(filtered.Config), "team.go.a.risky") {
+		t.Fatalf("security profile: %v\n%s", err, filtered.Config)
+	}
+	if all, err := compose(mixed, ""); err != nil || all.Provenance.Rules != 4 {
+		t.Fatalf("whole pack: %+v, %v", all.Provenance, err)
+	}
+	if _, err := compose(fstest.MapFS{"go/b.yaml": mixed["go/b.yaml"]}, SecurityProfile); err == nil || !strings.Contains(err.Error(), "category security") {
+		t.Fatalf("pack without security rules: %v", err)
+	}
+	mixed["configs/security.list"] = &fstest.MapFile{Data: []byte("go/b.yaml:b\n")}
+	listed, err := compose(mixed, SecurityProfile)
+	if err != nil || listed.Provenance.Rules != 1 || !strings.Contains(string(listed.Config), "team.go.b") {
+		t.Fatalf("the pack's own list did not win: %v\n%s", err, listed.Config)
+	}
+}
+
+func TestInstalledRejectsAFileInPlaceOfAPack(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if installed, err := Installed(home, "team"); err != nil || installed {
+		t.Fatalf("absent pack: %t, %v", installed, err)
+	}
+	if err := os.MkdirAll(Dir(home, ""), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Dir(home, "team"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Installed(home, "team"); err == nil || err.Error() != "rule pack team must be a directory" {
+		t.Fatalf("file accepted as a pack: %v", err)
+	}
+}

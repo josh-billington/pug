@@ -4,7 +4,7 @@ run these commands from the repository root. you need go 1.25 or newer and `make
 
 ## check the code and build
 
-1. run formatting checks, vet, and race tests.
+1. run formatting checks, vet, and race tests. CI also runs shellcheck on `install.sh`.
 
 	```sh
 	make check
@@ -57,3 +57,13 @@ for sandbox tests, set `PUG_TEST_SANDBOX_IMAGE` to a locally installed image pin
 for the ZAP test, set `PUG_TEST_ZAP_IMAGE` to a locally installed ZAP image pinned by digest. the test starts a temporary HTTP fixture and uses `host.docker.internal` to reach it through Docker Desktop.
 
 after you set the image variables, run `make integration`. each Docker test skips if its image variable is unset. see the [verification record](verification.md) for the image digests and the commands used in completed runs.
+
+## publish a release
+
+`make release VERSION=v0.1.0` builds the four platform binaries, `checksums.txt`, and a copy of the installer in `dist/`. to test the installer against that build without publishing:
+
+```sh
+PUG_DOWNLOAD_URL="file://$PWD/dist" PUG_INSTALL_DIR="$(mktemp -d)" PUG_NO_SETUP=1 sh install.sh
+```
+
+to publish, push a tag that starts with `v`. the [release workflow](../.github/workflows/release.yml) runs `make check`, builds the files, and creates the GitHub release. the install command in the README needs at least one published release.

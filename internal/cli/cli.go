@@ -17,6 +17,7 @@ import (
 	"github.com/josh-billington/pug/internal/runner"
 	"github.com/josh-billington/pug/internal/sandbox"
 	"github.com/josh-billington/pug/internal/scanner"
+	"github.com/josh-billington/pug/internal/setup"
 	"github.com/josh-billington/pug/internal/tools"
 )
 
@@ -58,7 +59,7 @@ func newRoot(version string) *cobra.Command {
 	root := &cobra.Command{
 		Use: "pug", Short: "Security evidence for coding agents", Version: version,
 		SilenceUsage: true, SilenceErrors: true,
-		Example: "  pug setup --repo\n  pug scan -o pug-report.json",
+		Example: "  pug setup\n  pug scan -o pug-report.json",
 	}
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError("%v", err) })
 	root.AddCommand(scanCommand("scan", "repo", version))
@@ -98,7 +99,7 @@ func scanCommand(name, kind, version string) *cobra.Command {
 		formats = append(formats, "sarif")
 	}
 	var ruleValues []string
-	var active bool
+	var active, prepare bool
 	cmd := &cobra.Command{
 		Use: name + " TARGET", Short: map[string]string{
 			"repo": "Scan a local working tree", "image": "Scan a digest-pinned container image",
@@ -144,6 +145,22 @@ func scanCommand(name, kind, version string) *cobra.Command {
 			if err := scanner.Validate(&options); err != nil {
 				return usageError("%v", err)
 			}
+			if prepare {
+				needs := setup.ForScan(options.Checks, len(options.Rules) == 0, options.ZAPImage)
+				if err := setup.Validate(needs); err != nil {
+					return usageError("%v", err)
+				}
+				if _, err := setup.Run(cmd.Context(), needs, cmd.ErrOrStderr()); err != nil {
+					return err
+				}
+			}
+			if slices.Contains(options.Checks, "source") {
+				source, err := scanner.ResolveSource(options.Rules)
+				if err != nil {
+					return usageError("%v", err)
+				}
+				options.Source = source
+			}
 			r := scanner.Scan(cmd.Context(), options, runner.Local{})
 			if output != "" {
 				if err := report.Save(output, r, format); err != nil {
@@ -157,7 +174,7 @@ func scanCommand(name, kind, version string) *cobra.Command {
 				return &exitError{code: 130, message: "scan cancelled; partial report emitted"}
 			}
 			if !r.Complete {
-				return &exitError{code: 3, message: "requested scan coverage is incomplete"}
+				return &exitError{code: 3, message: "requested scan coverage is incomplete" + missingHint(r)}
 			}
 			if failOn != "none" && r.HasFindings(failOn) {
 				return &exitError{code: 1, message: "findings meet the configured severity threshold"}
@@ -174,11 +191,12 @@ func scanCommand(name, kind, version string) *cobra.Command {
 	}
 	flags.StringVar(&failOn, "fail-on", failOnDefault, "Minimum finding severity that fails the command, or none")
 	flags.DurationVar(&options.Timeout, "timeout", 5*time.Minute, "Timeout per scanner, including version lookup")
+	flags.BoolVar(&prepare, "setup", false, "Install what the selected checks need before scanning")
 	switch kind {
 	case "repo":
 		cmd.Use = "scan [DIR]"
 		flags.StringSliceVarP(&options.Checks, "checks", "c", scanner.RepositoryChecks, "Checks: source,secrets,dependencies,actions,infra; opt-in: secrets-history")
-		flags.StringSliceVar(&ruleValues, "rules", []string{"starter"}, "Source rules, repeated or comma-separated: starter, NAME[:PROFILE], a local .yml file, or DIR[:PROFILE]")
+		flags.StringSliceVar(&ruleValues, "rules", nil, "Source rules, repeated or comma-separated (default: opengrep:security if installed, else starter): starter, NAME[:PROFILE], a local .yml file, or DIR[:PROFILE]")
 	case "image":
 		options.Checks = []string{"image"}
 	case "app":
@@ -201,6 +219,21 @@ func checkFormat(format string, formats ...string) error {
 		return usageError("format must be %s", strings.Join(formats, ", "))
 	}
 	return nil
+}
+
+func missingHint(r report.Report) string {
+	checks := []string{}
+	for _, check := range r.Checks {
+		if check.Status == "unavailable" {
+			checks = append(checks, check.Name)
+		}
+	}
+	names := setup.ToolsFor(checks)
+	if len(names) == 0 {
+		return ""
+	}
+	list := strings.Join(names, ",")
+	return "; missing " + list + ". Run pug setup --tools " + list + ", or rerun this command with --setup"
 }
 
 func validThreshold(value string) bool {

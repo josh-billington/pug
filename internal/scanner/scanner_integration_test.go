@@ -64,8 +64,8 @@ func TestRealRepositoryScanners(t *testing.T) {
 			fixtureFile(t, repo, "Dockerfile", "FROM alpine:3.18\nUSER root\nCMD [\"sh\"]\n")
 			fixtureFile(t, repo, "package.json", `{"name":"pug-vulnerable-fixture","version":"1.0.0","dependencies":{"lodash":"4.17.20"}}`)
 			fixtureFile(t, repo, "package-lock.json", `{"name":"pug-vulnerable-fixture","version":"1.0.0","lockfileVersion":2,"packages":{"":{"dependencies":{"lodash":"4.17.20"}},"node_modules/lodash":{"version":"4.17.20","resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"}},"dependencies":{"lodash":{"version":"4.17.20"}}}`)
-			options := Options{Kind: "repo", Target: repo, Checks: []string{tt.name}, Timeout: 3 * time.Minute, Version: "integration"}
-			if err := Validate(&options); err != nil {
+			options := Options{Kind: "repo", Target: repo, Checks: []string{tt.name}, Rules: []rules.Spec{{Kind: rules.StarterSpec}}, Timeout: 3 * time.Minute, Version: "integration"}
+			if err := prepare(&options); err != nil {
 				t.Fatal(err)
 			}
 			r := Scan(t.Context(), options, runner.Local{})
@@ -116,7 +116,7 @@ func TestRealOpenGrepPartialParseCompletesWithoutStrict(t *testing.T) {
 			fixtureFile(t, repo, "bad.rb", "def broken(\n  eval(x\nclass << <<< end end end )))\n")
 			rulesFile := fixtureFile(t, t.TempDir(), "rules.yml", tt.rules)
 			options := Options{Kind: "repo", Target: repo, Checks: []string{"source"}, Rules: []rules.Spec{{Kind: rules.PathSpec, Path: rulesFile}}, Timeout: 3 * time.Minute, Version: "integration"}
-			if err := Validate(&options); err != nil {
+			if err := prepare(&options); err != nil {
 				t.Fatal(err)
 			}
 			check := Scan(t.Context(), options, runner.Local{}).Checks[0]
@@ -192,7 +192,7 @@ func TestRealRulePackScan(t *testing.T) {
 	scan := func() report.Report {
 		options := Options{Kind: "repo", Target: repo, Checks: []string{"source"}, Timeout: 3 * time.Minute, Version: "integration",
 			Rules: []rules.Spec{{Kind: rules.PackSpec, Name: spec.Name}}}
-		if err := Validate(&options); err != nil {
+		if err := prepare(&options); err != nil {
 			t.Fatal(err)
 		}
 		return Scan(t.Context(), options, runner.Local{})

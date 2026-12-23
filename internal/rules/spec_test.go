@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"os"
 	"slices"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestParseSpecs(t *testing.T) {
 		values []string
 		want   []Spec
 	}{
-		{name: "default is starter", values: nil, want: []Spec{{Kind: StarterSpec}}},
+		{name: "unset leaves the default to the scan", values: nil, want: nil},
 		{name: "pack uses its default profile", values: []string{"amplify"}, want: []Spec{{Kind: PackSpec, Name: "amplify"}}},
 		{name: "unknown pack is resolved at scan time", values: []string{"notinstalled"}, want: []Spec{{Kind: PackSpec, Name: "notinstalled"}}},
 		{name: "explicit profile", values: []string{"amplify:security-audit"}, want: []Spec{{Kind: PackSpec, Name: "amplify", Profile: "security-audit"}}},
@@ -49,5 +50,22 @@ func TestParseSpecRejects(t *testing.T) {
 				t.Fatalf("accepted %q as %+v", value, spec)
 			}
 		})
+	}
+}
+
+func TestDefaultUsesTheInstalledPack(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PUG_HOME", home)
+	if spec, err := Default(); err != nil || spec.Kind != StarterSpec {
+		t.Fatalf("without the pack: %+v, %v", spec, err)
+	}
+	if err := os.MkdirAll(Dir(home, DefaultPack), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if spec, err := Default(); err != nil || spec != (Spec{Kind: PackSpec, Name: DefaultPack, Profile: SecurityProfile}) {
+		t.Fatalf("with the pack: %+v, %v", spec, err)
+	}
+	if spec, err := ParseInstallSpec(DefaultPack + "@" + DefaultCommit); err != nil || spec.Commit != DefaultCommit {
+		t.Fatalf("pinned pack: %+v, %v", spec, err)
 	}
 }

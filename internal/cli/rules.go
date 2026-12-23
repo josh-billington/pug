@@ -61,11 +61,10 @@ func rulesListCommand() *cobra.Command {
 			statuses := make([]packStatus, 0, len(names))
 			for _, name := range names {
 				status := packStatus{Name: name, URL: rules.Aliases[name], Path: rules.Dir(home, name), Profiles: []string{}}
-				info, err := os.Stat(status.Path)
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return fmt.Errorf("inspect rule pack: %w", err)
+				status.Installed, err = rules.Installed(home, name)
+				if err != nil {
+					return err
 				}
-				status.Installed = err == nil && info.IsDir()
 				if status.Installed {
 					status.Commit, err = rules.Commit(cmd.Context(), runner.Local{}, status.Path)
 					if err != nil {

@@ -51,36 +51,52 @@ type Options struct {
 	Checks    []string
 	Timeout   time.Duration
 	Rules     []rules.Spec
+	Source    SourceRules
 	Schema    string
 	Templates string
 	ZAPImage  string
 	Version   string
 	Ports     string
 	Expect    []int
-
-	ruleset      *rules.Ruleset
-	missingPacks []string
 }
 
-func (o *Options) resolveRules() error {
-	specs := o.Rules
-	if len(specs) == 0 {
-		specs = []rules.Spec{{Kind: rules.StarterSpec}}
+type SourceRules struct {
+	Ruleset rules.Ruleset
+	Problem string
+	Note    string
+}
+
+func ResolveSource(specs []rules.Spec) (SourceRules, error) {
+	if len(specs) > 0 {
+		return composeSource(specs)
 	}
+	spec, err := rules.Default()
+	if err != nil {
+		return SourceRules{Problem: err.Error()}, nil
+	}
+	source, err := composeSource([]rules.Spec{spec})
+	if err != nil {
+		return SourceRules{Problem: err.Error()}, nil
+	}
+	if spec.Kind == rules.StarterSpec {
+		source.Note = "only the built-in starter rules ran; run pug setup to install the opengrep rules"
+	}
+	return source, nil
+}
+
+func composeSource(specs []rules.Spec) (SourceRules, error) {
 	sources, missing, err := rules.Resolve(specs)
 	if err != nil {
-		return err
+		return SourceRules{}, err
 	}
-	o.missingPacks = missing
 	if len(missing) > 0 {
-		return nil
+		return SourceRules{Problem: fmt.Sprintf("rule pack %s not installed; run: pug rules install %s", strings.Join(missing, ", "), strings.Join(missing, " "))}, nil
 	}
 	ruleset, err := rules.Compose(sources)
 	if err != nil {
-		return err
+		return SourceRules{}, err
 	}
-	o.ruleset = &ruleset
-	return nil
+	return SourceRules{Ruleset: ruleset}, nil
 }
 
 func ValidateURL(raw string) error {
@@ -173,11 +189,6 @@ func Validate(options *Options) error {
 			return fmt.Errorf("resolve rules: %w", err)
 		}
 	}
-	if slices.Contains(options.Checks, "source") {
-		if err := options.resolveRules(); err != nil {
-			return err
-		}
-	}
 	for name, path := range map[string]string{"schema": options.Schema, "templates": options.Templates} {
 		if path == "" {
 			continue
@@ -239,7 +250,7 @@ func Scan(ctx context.Context, options Options, executor runner.Executor) report
 		r.Limitations = append(r.Limitations,
 			"Scans inspect the working tree, not only the PR diff; files may change during a scan.",
 			"Only the opt-in secrets-history check reads Git history, and it covers commits, not uncommitted changes.",
-			"Source checks run only the selected rules, by default a small starter pack; Actions linting is not a complete workflow security audit.")
+			"Source checks run only the selected rules; Actions linting is not a complete workflow security audit.")
 	}
 	if options.Kind == "app" {
 		r.Limitations = append(r.Limitations,
@@ -271,6 +282,7 @@ type plan struct {
 	mount      string
 	image      string
 	rules      *report.RuleProvenance
+	notes      []string
 }
 
 func buildPlan(options Options, name, temp string) (plan, error) {
@@ -296,19 +308,23 @@ func buildPlan(options Options, name, temp string) (plan, error) {
 		p.parser = parseTruffleHog
 		p.accepted[183] = true
 	case "source":
-		if options.ruleset == nil && len(options.missingPacks) == 0 {
-			if err := options.resolveRules(); err != nil {
-				return p, err
-			}
+		if options.Source.Problem != "" {
+			return p, errors.New(options.Source.Problem)
 		}
-		if missing := options.missingPacks; len(missing) > 0 {
-			return p, fmt.Errorf("rule pack %s not installed; run: pug rules install %s", strings.Join(missing, ", "), strings.Join(missing, " "))
+		ruleset := options.Source.Ruleset
+		if len(ruleset.Config) == 0 {
+			return p, fmt.Errorf("source rules were not resolved before the scan")
 		}
-		if err := os.WriteFile(filepath.Join(temp, "rules.yml"), options.ruleset.Config, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(temp, "rules.yml"), ruleset.Config, 0o600); err != nil {
 			return p, fmt.Errorf("write composed rules: %w", err)
 		}
-		provenance := options.ruleset.Provenance
-		p.rules = &provenance
+		p.rules = &ruleset.Provenance
+		if skipped := len(ruleset.Provenance.Unresolved); skipped > 0 {
+			p.notes = append(p.notes, fmt.Sprintf("skipped %d profile entries that name no installed rule; see rules.unresolved", skipped))
+		}
+		if options.Source.Note != "" {
+			p.notes = append(p.notes, options.Source.Note)
+		}
 		p.invocation.Args = []string{"scan", "--config", "rules.yml", "--sarif", "--output", artifact, "--disable-version-check", options.Target}
 	case "dependencies":
 		p.invocation.Args = []string{"fs", "--scanners", "vuln", "--format", "sarif", "--output", artifact, options.Target}
@@ -429,7 +445,7 @@ func runCheck(ctx context.Context, options Options, name string, executor runner
 	version := executor.Run(versionCtx, runner.Invocation{Program: p.invocation.Program, Args: tools.VersionArgs(p.invocation.Program), Dir: temp, Env: p.invocation.Env})
 	versionCancel()
 	if errors.Is(version.Err, exec.ErrNotFound) {
-		check.Status, check.Reason = "unavailable", "executable not found on PATH: "+p.invocation.Program
+		check.Status, check.Reason = "unavailable", p.invocation.Program+" is not installed"
 		return check
 	}
 	if version.Err == nil && !version.Truncated && len(version.Stdout) <= 4096 && len(version.Stderr) <= 4096 {
@@ -497,8 +513,8 @@ func runCheck(ctx context.Context, options Options, name string, executor runner
 		check.Reason = "scanner returned a finding exit code but its report has no findings"
 		return check
 	}
-	if p.rules != nil && len(p.rules.Unresolved) > 0 {
-		check.Reason = joinReason(check.Reason, fmt.Sprintf("skipped %d profile entries that name no installed rule; see rules.unresolved", len(p.rules.Unresolved)))
+	for _, note := range p.notes {
+		check.Reason = joinReason(check.Reason, note)
 	}
 	check.Status = "completed"
 	return check

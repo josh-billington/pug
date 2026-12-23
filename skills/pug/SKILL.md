@@ -17,13 +17,13 @@ when invoked with an action, run only that action. if invoked without an action 
 command -v pug && pug --version
 ```
 
-if pug is missing, explain how to install it. installation needs go 1.25 or newer. install it when the user asked for installation:
+if pug is missing, explain how to install it. on macOS and Linux, this command installs pug in `~/.local/bin`, the repository scanners, trivy's vulnerability database, and this skill. run it when the user asked for installation:
 
 ```sh
-go install github.com/josh-billington/pug/cmd/pug@latest
+curl -fsSL https://github.com/josh-billington/pug/releases/latest/download/install.sh | sh
 ```
 
-go installs `pug` into `go env GOBIN` when that variable is set. otherwise it installs into `$(go env GOPATH)/bin`. if the binary is not on `PATH`, use its absolute path. do not edit the user's shell profile.
+with go 1.25 or newer, `go install github.com/josh-billington/pug/cmd/pug@latest` followed by `pug setup` also works. if the binary is not on `PATH`, use its absolute path. do not edit the user's shell profile.
 
 `doctor` only lists scanner availability. `diff` only reads reports. neither needs scanner setup. if a requested scan is missing a scanner, check readiness with:
 
@@ -31,7 +31,7 @@ go installs `pug` into `go env GOBIN` when that variable is set. otherwise it in
 pug setup --check --format json
 ```
 
-if the required scanner is missing, report it and suggest `pug setup --tools <tool>` for that scanner. for the default repository scanners, suggest `pug setup --repo`. install only when the user asks. setup downloads binaries without sudo and without shell profile changes. it does not install opengrep rule packs. those stay opt-in. run `pug rules install opengrep`, then `pug scan --rules opengrep`.
+`ready` covers the scanners. the opengrep rule pack is listed in `resources`. if the required scanner is missing, report it and suggest `pug setup --tools <tool>` for that scanner. for the default repository scanners, suggest `pug setup`. `pug scan --setup` installs what the scan needs and then scans. install only when the user asks. setup downloads binaries without sudo and without shell profile changes. it also fetches the opengrep rule pack with git.
 
 ## 2. pick the right command
 
@@ -49,7 +49,7 @@ if the required scanner is missing, report it and suggest `pug setup --tools <to
 pug scan -o pug-report.json > /dev/null; echo "exit=$?"
 ```
 
-the directory argument is optional and defaults to `.`. default checks are `source` (opengrep), `secrets` (gitleaks), `dependencies` (trivy), `actions` (actionlint), and `infra` (trivy config). `source` uses the built-in starter rules unless you pass `--rules`. to use an upstream pack, run `pug rules install opengrep`, `amplify`, or `aikido`, then pass `--rules` with that pack name. a missing pack skips `source` and makes the report incomplete. `secrets-history` (trufflehog) is opt-in. it scans committed git history from the repo root. add it when the user asks whether a secret was ever committed. narrow the scan with `-c secrets,dependencies` when the user requests those checks. save with `-o` to a new report path unless the user asks to replace a file. redirect stdout so a large JSON blob does not enter context. keep stderr and capture the exit status.
+the directory argument is optional and defaults to `.`. default checks are `source` (opengrep), `secrets` (gitleaks), `dependencies` (trivy), `actions` (actionlint), and `infra` (trivy config). `source` uses the security rules in the `opengrep` pack that `pug setup` installs. if its `reason` says only the starter rules ran, source coverage is very small. say so and suggest `pug setup`. `--rules opengrep` adds the pack's correctness and style rules. use it only when the user asks for them. to use another pack, run `pug rules install amplify` or `aikido`, then pass `--rules` with that pack name. a missing pack named in `--rules` skips `source` and makes the report incomplete. `secrets-history` (trufflehog) is opt-in. it scans committed git history from the repo root. add it when the user asks whether a secret was ever committed. narrow the scan with `-c secrets,dependencies` when the user requests those checks. save with `-o` to a new report path unless the user asks to replace a file. redirect stdout so a large JSON blob does not enter context. keep stderr and capture the exit status.
 
 `--fail-on` accepts `none`, `info`, `low`, `medium`, `high`, or `critical`. the default is `high`. `--timeout` defaults to `5m` for each scanner. `--rules` accepts `starter`, `NAME[:PROFILE]`, a local `.yml` file, or `DIR[:PROFILE]`. `-f text` prints a short summary. `-f sarif` writes SARIF for GitHub code scanning; use it only when the user asks for code scanning or SARIF.
 

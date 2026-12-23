@@ -22,10 +22,14 @@ func TestUsageErrors(t *testing.T) {
 		args []string
 	}{
 		{name: "invalid setup tool", args: []string{"setup", "--tools", "unknown"}},
+		{name: "empty setup tools", args: []string{"setup", "--tools", ""}},
+		{name: "empty setup tools with ZAP", args: []string{"setup", "--tools", "", "--with-zap", "--skill"}},
 		{name: "invalid setup format", args: []string{"setup", "--format", "yaml"}},
 		{name: "invalid setup timeout", args: []string{"setup", "--timeout", "0s"}},
 		{name: "multiple targets", args: []string{"scan", ".", "other"}},
-		{name: "conflicting setup selectors", args: []string{"setup", "--repo", "--tools", "opengrep"}},
+		{name: "conflicting setup selectors", args: []string{"setup", "--all", "--tools", "opengrep"}},
+		{name: "repo with all", args: []string{"setup", "--repo", "--all"}},
+		{name: "repo with tools", args: []string{"setup", "--repo", "--tools", "opengrep"}},
 		{name: "unknown flag", args: []string{"scan", ".", "--made-up"}},
 		{name: "active opt-in", args: []string{"app", "http://localhost:8000"}},
 		{name: "port scan opt-in", args: []string{"net", "127.0.0.1", "--ports", "22", "--expect", "22"}},
@@ -102,22 +106,23 @@ func TestScanWritesSARIFWithoutRunsForChecksThatDidNotComplete(t *testing.T) {
 	}
 }
 
-func TestSetupRepoSelectsRepositoryTools(t *testing.T) {
+func TestSetupDefaultsToRepositoryTools(t *testing.T) {
 	t.Setenv("PATH", "")
-	home := t.TempDir()
-	t.Setenv("PUG_HOME", home)
-	var stdout, stderr bytes.Buffer
-	code := Execute(t.Context(), []string{"setup", "--repo", "--check", "--format", "json"}, &stdout, &stderr, "test")
-	var result setup.Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || code != 3 || result.Ready {
-		t.Fatalf("setup --repo --check: exit=%d, stdout=%s, stderr=%s", code, &stdout, &stderr)
-	}
-	if len(result.Tools) != len(setup.RepositoryTools) {
-		t.Fatalf("selected tools: %+v", result.Tools)
-	}
-	for index, tool := range result.Tools {
-		if tool.Name != setup.RepositoryTools[index] || tool.Status != "missing" {
-			t.Fatalf("unexpected tool %+v", tool)
+	t.Setenv("PUG_HOME", t.TempDir())
+	for _, args := range [][]string{{"setup", "--check", "--format", "json"}, {"setup", "--repo", "--check", "--format", "json"}} {
+		var stdout, stderr bytes.Buffer
+		code := Execute(t.Context(), args, &stdout, &stderr, "test")
+		var result setup.Result
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || code != 3 || result.Ready {
+			t.Fatalf("%v: exit=%d, stdout=%s, stderr=%s", args, code, &stdout, &stderr)
+		}
+		if len(result.Tools) != len(setup.RepositoryTools) {
+			t.Fatalf("%v selected tools: %+v", args, result.Tools)
+		}
+		for index, tool := range result.Tools {
+			if tool.Name != setup.RepositoryTools[index] || tool.Status != "missing" {
+				t.Fatalf("%v: unexpected tool %+v", args, tool)
+			}
 		}
 	}
 }
@@ -222,7 +227,7 @@ func TestSetupCheckProducesJSONWithoutWriting(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "unused")
 	t.Setenv("PUG_HOME", home)
 	var stdout, stderr bytes.Buffer
-	code := Execute(t.Context(), []string{"setup", "--check", "--format", "json"}, &stdout, &stderr, "test")
+	code := Execute(t.Context(), []string{"setup", "--all", "--check", "--format", "json"}, &stdout, &stderr, "test")
 	var result struct {
 		Ready bool `json:"ready"`
 		Tools []struct {
@@ -291,5 +296,15 @@ func TestRulesInstallReportsMissingGit(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := Execute(t.Context(), []string{"rules", "install", "amplify"}, &stdout, &stderr, "test"); code != 1 || !strings.Contains(stderr.String(), "pug doctor") {
 		t.Fatalf("missing git: %d %s", code, stderr.String())
+	}
+}
+
+func TestScanNamesTheSetupCommandForMissingScanners(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("PUG_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	code := Execute(t.Context(), []string{"scan", t.TempDir(), "-c", "secrets,dependencies,infra"}, &stdout, &stderr, "test")
+	if code != 3 || !strings.Contains(stderr.String(), "pug setup --tools gitleaks,trivy, or rerun this command with --setup") {
+		t.Fatalf("missing scanner hint: code=%d stderr=%q", code, stderr.String())
 	}
 }

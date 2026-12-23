@@ -24,6 +24,15 @@ type executorFunc func(context.Context, runner.Invocation) runner.Result
 
 func (f executorFunc) Run(ctx context.Context, i runner.Invocation) runner.Result { return f(ctx, i) }
 
+func prepare(options *Options) error {
+	if err := Validate(options); err != nil {
+		return err
+	}
+	var err error
+	options.Source, err = ResolveSource(options.Rules)
+	return err
+}
+
 func fakeGitleaks(t *testing.T, version runner.Result, sarif string, result runner.Result) executorFunc {
 	t.Helper()
 	return func(_ context.Context, i runner.Invocation) runner.Result {
@@ -177,7 +186,7 @@ func TestSourceRunsBesideComposedRulesForStableRuleIDs(t *testing.T) {
 	}
 	options := Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source"}, Timeout: time.Second,
 		Rules: []rules.Spec{{Kind: rules.StarterSpec}, {Kind: rules.PathSpec, Path: custom}}}
-	if err := Validate(&options); err != nil {
+	if err := prepare(&options); err != nil {
 		t.Fatal(err)
 	}
 	var config []byte
@@ -248,7 +257,7 @@ func TestSourceCheckWithRulePacks(t *testing.T) {
 		"configs/default.list": "python/eval.yaml:eval\npython/gone.yaml:gone\n",
 	})
 	options := Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source"}, Timeout: time.Second, Rules: []rules.Spec{{Kind: rules.PackSpec, Name: pack}}}
-	if err := Validate(&options); err != nil {
+	if err := prepare(&options); err != nil {
 		t.Fatal(err)
 	}
 	check := Scan(t.Context(), options, executor).Checks[0]
@@ -277,7 +286,7 @@ func TestSourceRunsTheSelectedPackProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source"}, Timeout: time.Second, Rules: specs}
-	if err := Validate(&options); err != nil {
+	if err := prepare(&options); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
@@ -464,5 +473,142 @@ func TestValidatePortScanTargets(t *testing.T) {
 		if err := Validate(&options); err != nil || options.Target != want {
 			t.Fatalf("valid target %s rejected or not normalized: %q, %v", raw, options.Target, err)
 		}
+	}
+}
+
+func TestDefaultRulesPreferTheInstalledPackAndReportTheFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PUG_HOME", home)
+	executor := executorFunc(func(_ context.Context, i runner.Invocation) runner.Result {
+		if n := slices.Index(i.Args, "--output"); n >= 0 {
+			if err := os.WriteFile(i.Args[n+1], []byte(`{"version":"2.1.0","runs":[{"results":[]}]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return runner.Result{}
+	})
+	scan := func(specs ...rules.Spec) report.Check {
+		t.Helper()
+		options := Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source"}, Timeout: time.Second, Rules: specs}
+		if err := prepare(&options); err != nil {
+			t.Fatal(err)
+		}
+		check := Scan(t.Context(), options, executor).Checks[0]
+		if check.Status != "completed" || check.Rules == nil {
+			t.Fatalf("source check: %+v", check)
+		}
+		return check
+	}
+	if check := scan(); !slices.Equal(check.Rules.Specs, []string{"starter"}) || !strings.Contains(check.Reason, "pug setup") {
+		t.Fatalf("fallback not reported: %+v", check)
+	}
+	if check := scan(rules.Spec{Kind: rules.StarterSpec}); check.Reason != "" {
+		t.Fatalf("explicit starter rules reported as a fallback: %+v", check)
+	}
+	installFakePack(t, home, rules.DefaultPack, map[string]string{"go/eval.yaml": "rules:\n  - id: eval\n    languages: [go]\n    severity: ERROR\n    message: m\n    pattern: f()\n    metadata:\n      category: security\n"})
+	if check := scan(); !slices.Equal(check.Rules.Specs, []string{rules.DefaultPack + ":" + rules.SecurityProfile}) || check.Reason != "" {
+		t.Fatalf("installed pack not used: %+v", check)
+	}
+}
+
+const securityRule = "rules:\n  - id: eval\n    languages: [go]\n    severity: ERROR\n    message: m\n    pattern: f()\n    metadata:\n      category: security\n"
+
+func TestResolveSourceUsesAPackInstalledAfterValidate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PUG_HOME", home)
+	for _, tt := range []struct {
+		pack  string
+		specs []rules.Spec
+		want  string
+	}{
+		{pack: rules.DefaultPack, want: rules.DefaultPack + ":" + rules.SecurityProfile},
+		{pack: "fixture", specs: []rules.Spec{{Kind: rules.PackSpec, Name: "fixture"}}, want: "fixture"},
+	} {
+		options := Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source"}, Timeout: time.Second, Rules: tt.specs}
+		if err := Validate(&options); err != nil {
+			t.Fatal(err)
+		}
+		installFakePack(t, home, tt.pack, map[string]string{"go/eval.yaml": securityRule})
+		source, err := ResolveSource(options.Rules)
+		if err != nil || source.Problem != "" || source.Note != "" || !slices.Equal(source.Ruleset.Provenance.Specs, []string{tt.want}) {
+			t.Fatalf("pack %s installed after validation not used: %+v, %v", tt.pack, source, err)
+		}
+	}
+}
+
+func TestResolveSourceWithoutAHomeUsesStarterRules(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("PUG_HOME", "")
+	source, err := ResolveSource(nil)
+	if err != nil || source.Problem != "" || !slices.Equal(source.Ruleset.Provenance.Specs, []string{"starter"}) {
+		t.Fatalf("starter rules not used: %+v, %v", source, err)
+	}
+	if want := "only the built-in starter rules ran; run pug setup to install the opengrep rules"; source.Note != want {
+		t.Fatalf("note = %q, want %q", source.Note, want)
+	}
+}
+
+func TestResolveSourceSeparatesBadSelectionsFromMissingPacks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PUG_HOME", home)
+	source, err := ResolveSource([]rules.Spec{{Kind: rules.PackSpec, Name: "absent"}})
+	if want := "rule pack absent not installed; run: pug rules install absent"; err != nil || source.Problem != want {
+		t.Fatalf("missing pack: %+v, %v", source, err)
+	}
+	installFakePack(t, home, "fixture", map[string]string{"go/eval.yaml": securityRule})
+	if _, err := ResolveSource([]rules.Spec{{Kind: rules.PackSpec, Name: "fixture", Profile: "nope"}}); err == nil || !strings.Contains(err.Error(), `no profile "nope"`) {
+		t.Fatalf("unknown profile: %v", err)
+	}
+}
+
+func TestBrokenDefaultRulesFailOnlyTheSourceCheck(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		damage  func(t *testing.T, home string)
+		problem string
+	}{
+		{name: "git unavailable", problem: "git is required", damage: func(t *testing.T, home string) {
+			installFakePack(t, home, rules.DefaultPack, map[string]string{"go/eval.yaml": securityRule, ".git/HEAD": "ref: refs/heads/main\n"})
+			t.Setenv("PATH", t.TempDir())
+		}},
+		{name: "corrupt pack", problem: "invalid rules YAML", damage: func(t *testing.T, home string) {
+			installFakePack(t, home, rules.DefaultPack, map[string]string{"go/eval.yaml": "rules:\n  - id: [\n"})
+		}},
+		{name: "pack path is a file", problem: "must be a directory", damage: func(t *testing.T, home string) {
+			installFakePack(t, home, "", map[string]string{rules.DefaultPack: "not a pack"})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("PUG_HOME", home)
+			tt.damage(t, home)
+			options := Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source", "secrets"}, Timeout: time.Second}
+			if err := prepare(&options); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(options.Source.Problem, tt.problem) || len(options.Source.Ruleset.Config) != 0 {
+				t.Fatalf("broken install hidden: %+v", options.Source)
+			}
+			executor := fakeGitleaks(t, runner.Result{Stdout: []byte("8.0.0")}, `{"version":"2.1.0","runs":[{"results":[]}]}`, runner.Result{})
+			r := Scan(t.Context(), options, executor)
+			if r.Complete || r.Checks[0].Status != "skipped" || r.Checks[0].Reason != options.Source.Problem {
+				t.Fatalf("source check not reported incomplete: complete=%t %+v", r.Complete, r.Checks[0])
+			}
+			if r.Checks[1].Status != "completed" {
+				t.Fatalf("secrets check did not run: %+v", r.Checks[1])
+			}
+		})
+	}
+}
+
+func TestScanWithUnresolvedSourceFailsClosed(t *testing.T) {
+	t.Parallel()
+	executor := executorFunc(func(_ context.Context, i runner.Invocation) runner.Result {
+		t.Errorf("ran %s without rules", i.Program)
+		return runner.Result{}
+	})
+	r := Scan(t.Context(), Options{Kind: "repo", Target: t.TempDir(), Checks: []string{"source"}, Timeout: time.Second}, executor)
+	if r.Complete || r.Checks[0].Status != "skipped" || !strings.Contains(r.Checks[0].Reason, "not resolved") {
+		t.Fatalf("unresolved source rules: complete=%t %+v", r.Complete, r.Checks[0])
 	}
 }

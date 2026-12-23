@@ -9,6 +9,8 @@ import (
 
 const starterName = "starter"
 
+const SecurityProfile = "security"
+
 type SpecKind int
 
 const (
@@ -28,7 +30,7 @@ var profileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 func ParseSpecs(values []string) ([]Spec, error) {
 	if len(values) == 0 {
-		return []Spec{{Kind: StarterSpec}}, nil
+		return nil, nil
 	}
 	specs := make([]Spec, 0, len(values))
 	for _, value := range values {

@@ -14,6 +14,11 @@ var Aliases = map[string]string{
 	"aikido":   "https://github.com/AikidoSec/opengrep-rules.git",
 }
 
+const (
+	DefaultPack   = "opengrep"
+	DefaultCommit = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+)
+
 var (
 	packName = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 	commitID = regexp.MustCompile(`^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)

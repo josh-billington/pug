@@ -16,7 +16,7 @@ pug sandbox --help
 
 | command | purpose |
 | --- | --- |
-| `pug setup` | checks native scanners and installs missing tools for the current user. |
+| `pug setup` | installs missing repository scanners and the opengrep rules for the current user, and downloads trivy's vulnerability database. |
 | `pug doctor` | lists executables found on `PATH` or in pug's tool directory. it does not run version commands or check scanner databases. |
 | `pug scan [DIR]` | scans a working tree. the default directory is `.`. |
 | `pug image NAME@sha256:DIGEST` | runs trivy vulnerability and misconfiguration checks. trivy can fetch the image and database. |
@@ -28,21 +28,23 @@ pug sandbox --help
 | `pug sandbox [FLAGS] -- COMMAND [ARGS...]` | runs a command and an optional application in an offline container. |
 | `pug help [COMMAND]` | prints help for pug or one command. `--help` has the same purpose. |
 | `pug completion SHELL` | generates a shell completion script. |
-| `pug --version` | prints the build version. local builds default to `dev`. |
+| `pug --version` | prints the release version, or the go module version for other builds. |
 
 ## setup flags
 
 | flag | default | behavior |
 | --- | --- | --- |
 | `--check` | `false` | checks tools without downloads or installations. |
-| `--repo` | `false` | selects gitleaks, actionlint, opengrep, and trivy. those are the tools for the default repository checks. do not combine `--repo` with `--tools`. |
-| `--tools` | `gitleaks,actionlint,opengrep,trivy,nuclei,schemathesis` | selects at least one native scanner. `trufflehog` and `naabu` install only when named. unknown or repeated names are invalid. |
+| `--repo` | `false` | selects the repository scanners, which are also the default. do not combine it with `--all` or `--tools`. |
+| `--all` | `false` | adds nuclei and schemathesis to the default tools. do not combine `--all` with `--tools`. |
+| `--skill` | `false` | also installs the pug skill for claude code, codex, and cursor, where found. see [install the agent skill](setup.md#install-the-agent-skill). |
+| `--tools` | `gitleaks,actionlint,opengrep,trivy` | selects at least one native scanner. `trufflehog` and `naabu` install only when named. unknown or repeated names are invalid. |
 | `--with-zap` | `false` | also checks the ZAP image and pulls it if missing. requires a running Docker daemon. |
 | `--zap-image` | the tested image in [`internal/tools/tools.go`](../internal/tools/tools.go) | selects the digest-pinned image for `--with-zap`. a custom image also needs `--zap-image` on `pug app`. |
 | `--timeout` | `10m` | sets the deadline for each selected tool installation. valid values are greater than zero and at most `1h`. |
 | `--format` | `text` | accepts `text` or `json`. progress goes to stderr in both formats. |
 
-setup reuses working tools on `PATH` before it checks pug's tool directory. existing tools are not upgraded, and they do not have to match the pinned versions. a failed version command marks the tool as failed. setup continues with the remaining tools.
+setup reuses working tools on `PATH` before it checks pug's tool directory. existing tools are not upgraded, and they do not have to match the pinned versions. a failed version command marks the tool as failed. setup installs tools in parallel and continues with the remaining tools.
 
 Docker and git are optional for native scanner setup. with `--with-zap`, Docker and the image become required. setup does not install Docker or git, start daemons, or change group membership. a ZAP image marked ready has passed an image availability check, not a live scan.
 
@@ -52,15 +54,22 @@ with `--format json`, setup returns these fields:
 
 | field | meaning |
 | --- | --- |
-| `ready` | every selected native scanner runs, and any explicitly requested ZAP image is available through Docker. |
+| `ready` | every selected native scanner runs, and the ZAP image is available if requested. `resources` do not affect it or the exit code. |
 | `home` | pug's installation directory. |
 | `tools` | selected native scanners, with `name`, `status`, and available `path`, `version`, or `detail` fields. |
+| `resources` | everything else setup prepared, with the same fields and statuses as `tools`. see the names below. |
 | `docker` | Docker daemon status. values are `ready`, `missing`, or `unavailable`. |
 | `git` | git status. values are `ready`, `missing`, or `unavailable`. |
 | `zap` | image status when `--with-zap` is set. values are `ready` or `missing`. |
 | `next_step` | a command for the selected scanners, or instructions after a failure. |
 
-native scanner statuses are `ready`, `installed`, `missing`, or `failed`. neither `ready` nor `installed` verifies scanner databases, schema files, or templates.
+`resources` lists these names, in this order:
+
+- `trivy-db` is trivy's vulnerability database. it is absent with `--check`, or if trivy failed.
+- `opengrep-rules` is the opengrep rule pack, when setup selects opengrep. `version` is its commit, and is absent for a pack without a git checkout.
+- `skill-claude-code` and `skill-codex-cursor` are the skills for the agents found, when `--skill` is set. if there is no agent directory, one `skill` entry has the status `missing`.
+
+native scanner statuses are `ready`, `installed`, `missing`, or `failed`. neither `ready` nor `installed` verifies schema files or templates.
 
 ### tool paths and versions
 
@@ -99,7 +108,7 @@ pug setup --check --format json
 
 | check | tool | scope |
 | --- | --- | --- |
-| `source` | opengrep | the rules selected with `--rules`. the default starter rules cover JavaScript `eval`, Python shell and pickle calls, and go shell calls. |
+| `source` | opengrep | the rules selected with `--rules`, by default the security rules in the `opengrep` pack. without that pack, the built-in starter rules cover JavaScript `eval`, Python shell and pickle calls, and go shell calls. |
 | `secrets` | gitleaks | current directory contents. pug excludes git history, secret values, and source snippets from the report. |
 | `secrets-history` | trufflehog | committed git history on every ref, not uncommitted changes. the target must be the repository root. trufflehog runs with `--no-verification` and `--no-update`, so it sends no candidate secrets to providers. the `URI` detector is excluded because it flags every URL with embedded credentials, including test fixtures. pug keeps the detector, file, line, and commit, and drops secret values and committer details. opt-in only. |
 | `dependencies` | trivy | vulnerabilities in supported dependency manifests and lockfiles. |
@@ -126,6 +135,8 @@ repository defaults are `source,secrets,dependencies,actions,infra`. add `secret
 without `@COMMIT`, each install clones the remote default branch HEAD, including when the pack is already installed. append a full commit ID to select a revision. pug clones into a temporary directory under `PUG_HOME/rules` and replaces `PUG_HOME/rules/NAME` after git succeeds. `--timeout` defaults to `5m` and limits each repository install. pug records no separate manifest. it reads the commit from the checkout.
 
 a pack can also be a local directory. pug selects regular `.yml` and `.yaml` rule files anywhere in it. it excludes hidden directories, symlinks, test fixtures (`*.test.yml`, `*.test.yaml`, `*.fixed.*`), and YAML without a top-level `rules` list. a file with a top-level `rules` list that is invalid, such as a rule without an `id`, is a usage error that names the file. each selected file has a 16 MiB limit. profiles come from `configs/*.list`. a pack without an explicit profile uses `configs/default.list` if that file is present. otherwise it uses every rule file.
+
+the `security` profile works for any pack that labels its rules. if the pack has no `configs/security.list`, the profile selects the rules whose metadata `category` is `security`. a pack with neither is a usage error.
 
 pug qualifies pack rule IDs so they stay the same across profiles and do not collide. a pack rule ID is the pack name, the rule file's path with dots for slashes and without its extension, and the upstream ID when it differs from the file name. for example, rule `no-eval` in `team/python/no-eval.yaml` from pack `mypack` becomes `mypack.team.python.no-eval`. a directory path uses its base name as the pack name. starter rules and local file rules keep their IDs. pug combines the selected rules into one config for each scan. a rule that several values select runs once.
 
@@ -159,15 +170,16 @@ the live application tests in [`internal/scanner/scanner_integration_test.go`](.
 | `--output`, `-o` | `scan`, `image`, `app`, `net` | unset | also saves the report. the parent directory must exist. |
 | `--fail-on` | `scan`, `image`, `app`, `net` | `high`, or `medium` for `net` | minimum severity that produces exit code `1`. accepts `info`, `low`, `medium`, `high`, `critical`, or `none`. |
 | `--timeout` | `scan`, `image`, `app`, `net` | `5m` | sets a positive deadline for each scanner, including its version lookup. |
+| `--setup` | `scan`, `image`, `app`, `net` | `false` | installs what the selected checks need before the scan: missing scanners, the vulnerability database for `dependencies` or `image`, the opengrep rules for `source` without `--rules`, and the ZAP image for `zap`. setup progress goes to stderr. |
 | `--checks`, `-c` | `scan` | repository defaults | selects checks by name. `-c` applies to `scan` only. duplicate or unsupported names are invalid. |
 | `--checks` | `app` | `api,exposure` | selects `api`, `exposure`, or `zap`. |
-| `--rules` | `scan` | `starter` | selects the `source` rules. accepts `starter`, an installed pack, `NAME:PROFILE`, a reviewed local rules file, or `DIR[:PROFILE]`. a value that ends in `.yml` or `.yaml`, or that contains a path separator, is a path. repeat the flag or separate values with commas. |
+| `--rules` | `scan` | `opengrep:security` if installed, otherwise `starter` | selects the `source` rules. accepts `starter`, an installed pack, `NAME:PROFILE`, a reviewed local rules file, or `DIR[:PROFILE]`. a value that ends in `.yml` or `.yaml`, or that contains a path separator, is a path. repeat the flag or separate values with commas. |
 | `--allow-active` | `app`, `net` | `false` | required for every application test and port scan. |
 | `--schema` | `app` | unset | supplies the local OpenAPI schema for `api`. |
 | `--templates` | `app` | unset | supplies the reviewed local templates for `exposure`. |
 | `--zap-image` | `app` | the tested image in [`internal/tools/tools.go`](../internal/tools/tools.go) | selects a preinstalled digest-pinned image for `zap`. |
 
-an invalid pack or profile name is a usage error. a missing local rules path, a profile absent from an installed pack, or two different rules with the same ID is also a usage error. a selected pack that is not installed skips `source` and makes the report incomplete. a missing schema or template option skips the check that needs it and makes the report incomplete. a supplied path that does not exist is a usage error. an unavailable ZAP image makes the check fail. the ZAP container uses `--pull=never`. trivy's `image` check can fetch its target image.
+an invalid pack or profile name is a usage error. a missing local rules path, a profile absent from an installed pack, or two different rules with the same ID is also a usage error. a selected pack that is not installed skips `source` and makes the report incomplete. a missing schema or template option skips the check that needs it and makes the report incomplete. a supplied path that does not exist is a usage error. an unavailable ZAP image makes the check fail. pass `--setup` to pull it first. the ZAP container uses `--pull=never`. trivy's `image` check can fetch its target image.
 
 an image reference requires a lowercase, 64-character SHA-256 digest. an application target must be an absolute HTTP or HTTPS URL without embedded credentials, a query, or a fragment.
 
