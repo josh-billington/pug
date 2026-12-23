@@ -18,6 +18,20 @@ const staleAfter = time.Hour
 
 func Dir(home, name string) string { return filepath.Join(home, "rules", name) }
 
+func Installed(home, name string) (bool, error) {
+	info, err := os.Stat(Dir(home, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect rule pack: %w", err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("rule pack %s must be a directory", name)
+	}
+	return true, nil
+}
+
 func Install(ctx context.Context, executor runner.Executor, home string, spec InstallSpec) (string, error) {
 	parent := filepath.Join(home, "rules")
 	if err := os.MkdirAll(parent, 0o700); err != nil {

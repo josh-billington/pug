@@ -1,4 +1,3 @@
-// Package rules installs OpenGrep rule repositories and composes selected rules.
 package rules
 
 import (
@@ -14,6 +13,11 @@ var Aliases = map[string]string{
 	"amplify":  "https://github.com/amplify-security/opengrep-rules.git",
 	"aikido":   "https://github.com/AikidoSec/opengrep-rules.git",
 }
+
+const (
+	DefaultPack   = "opengrep"
+	DefaultCommit = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+)
 
 var (
 	packName = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)

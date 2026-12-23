@@ -8,47 +8,64 @@ pug wraps by default:
 - gitleaks
 - trivy
 - actionlint
-- schemathesis
-- nuclei
 
 and optionally: 
 
+- schemathesis
+- nuclei
 - zap
 - trufflehog
 - naabu 
 
-## install and set up with your agent
+## install
 
-paste this prompt into claude code, codex, or cursor. the prompt installs pug, installs the skill, and installs the tools that pug wraps be default
+on macOS or Linux with glibc, on amd64 or arm64:
 
-```text
-install pug and set up the scanners for a repository scan.
-
-confirm go 1.25 or newer with `go version`. install pug with `go install github.com/josh-billington/pug/cmd/pug@latest`. confirm `pug --version`. if the shell cannot find `pug`, use `$(go env GOPATH)/bin/pug`. if GOBIN is set, use `$(go env GOBIN)/pug`. do not edit the shell profile.
-
-install the pug skill for this agent. if this session has the pug checkout, copy only `skills/pug` into the user skills directory. for claude code, start claude with `--plugin-dir` set to the checkout path. that loads `/pug:doctor`, `/pug:scan`, `/pug:image`, and `/pug:diff`. for codex and cursor, the shared skill name is `pug`. do not copy `skills/scan`, `skills/image`, `skills/diff`, or `skills/doctor`.
-
-when `skills/pug` is on the default branch, install the shared skill with:
-
-npx skills add josh-billington/pug --skill pug --agent claude-code codex cursor
-
-run `pug setup --repo`. that checks gitleaks, actionlint, opengrep, and trivy. it installs any that are missing. do not use sudo.
-
-report whether setup printed `Selected scanners are ready.` do not start a scan.
+```sh
+curl -fsSL https://github.com/josh-billington/pug/releases/latest/download/install.sh | sh
 ```
 
-the skill install does not install the `pug` binary or the scanners. the shared skill is [skills/pug/SKILL.md](skills/pug/SKILL.md). the other folders under `skills/` are claude code actions.
+that one command:
 
-after setup, ask the agent for one action
+- installs `pug` into `~/.local/bin` after it checks the SHA-256 digest
+- installs any missing repository scanners under `~/.local/share/pug`: gitleaks, actionlint, opengrep, and trivy
+- downloads trivy's vulnerability database, about 2 GB on disk
+- fetches the opengrep project's rules with git. scans use its security rules by default
+- adds the pug skill for claude code, codex, and cursor, where it finds them
+
+the opengrep rules use LGPL-2.1 with the Commons Clause, which restricts selling them. review the license before you use them in a product. to scan without them, pass `--rules starter`.
+
+the installer does not use sudo, edit your shell profile, or start a scan. if `~/.local/bin` is not on your `PATH`, it prints the line to add. native scanners run with your account's permissions.
+
+then scan a repository:
+
+```sh
+pug scan -o pug-report.json
+```
+
+if you have go 1.25 or newer, you can install with go instead:
+
+```sh
+go install github.com/josh-billington/pug/cmd/pug@latest
+pug setup --skill
+```
+
+for installer options and other tools, see [install scanners](docs/setup.md).
+
+## use pug with your agent
+
+start a new agent session after the install. the skill is [skills/pug/SKILL.md](skills/pug/SKILL.md). the other folders under `skills/` are claude code actions. to use them, start claude with `--plugin-dir` set to a pug checkout.
+
+ask the agent for one action:
 
 - `doctor` lists scanners. it does not install tools or run a scan
 - `scan` runs the default repository checks. the directory is optional and defaults to `.`
 - `image` scans one container image pinned as `name@sha256:` plus 64 lowercase hex digits
 - `diff before.json after.json` compares two saved reports
 
-in claude code those actions are `/pug:doctor`, `/pug:scan`, `/pug:image`, and `/pug:diff`. in codex, select `pug` from `/skills` or enter `$pug` and the action. in cursor agent chat, enter `/pug` and the action. if cursor does not list the skill, copy `skills/pug` to `~/.cursor/skills/pug` and start a new chat
+in claude code, enter `/pug` and the action. with the plugin, use `/pug:doctor`, `/pug:scan`, `/pug:image`, or `/pug:diff`. in codex, select `pug` from `/skills` or enter `$pug` and the action. in cursor agent chat, enter `/pug` and the action.
 
-the skill does not launch active application or network scans (wip)
+the skill does not launch active application or network scans (wip). for other rule packs, see [use a rule pack](docs/scanning.md#use-a-rule-pack).
 
 ## other stuff your agents can do with pug
 

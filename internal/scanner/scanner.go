@@ -1,4 +1,3 @@
-// Package scanner adapts external security tools into a common evidence report.
 package scanner
 
 import (
@@ -26,7 +25,6 @@ import (
 var AllChecks = []string{"source", "secrets", "secrets-history", "dependencies", "actions", "infra", "image", "api", "exposure", "zap", "ports", "pentest"}
 var RepositoryChecks = []string{"source", "secrets", "dependencies", "actions", "infra"}
 
-// OptionalRepositoryChecks run only when named with --checks.
 var OptionalRepositoryChecks = []string{"secrets-history"}
 
 var Tools = map[string]string{
@@ -37,8 +35,6 @@ var Tools = map[string]string{
 
 var digestImage = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:\-]*@sha256:[a-f0-9]{64}$`)
 
-// notApplicable means the target has nothing for a check to inspect. The check
-// completes without running its tool instead of leaving coverage incomplete.
 type notApplicable string
 
 func (n notApplicable) Error() string { return string(n) }
@@ -50,42 +46,57 @@ func (p partialCoverage) Error() string { return string(p) }
 func ValidImage(image string) bool { return digestImage.MatchString(image) }
 
 type Options struct {
-	Target  string
-	Kind    string
-	Checks  []string
-	Timeout time.Duration
-	// Rules selects the source check's rules; empty means the starter rules.
+	Target    string
+	Kind      string
+	Checks    []string
+	Timeout   time.Duration
 	Rules     []rules.Spec
+	Source    SourceRules
 	Schema    string
 	Templates string
 	ZAPImage  string
 	Version   string
 	Ports     string
 	Expect    []int
-
-	ruleset      *rules.Ruleset
-	missingPacks []string
 }
 
-func (o *Options) resolveRules() error {
-	specs := o.Rules
-	if len(specs) == 0 {
-		specs = []rules.Spec{{Kind: rules.StarterSpec}}
+type SourceRules struct {
+	Ruleset rules.Ruleset
+	Problem string
+	Note    string
+}
+
+func ResolveSource(specs []rules.Spec) (SourceRules, error) {
+	if len(specs) > 0 {
+		return composeSource(specs)
 	}
+	spec, err := rules.Default()
+	if err != nil {
+		return SourceRules{Problem: err.Error()}, nil
+	}
+	source, err := composeSource([]rules.Spec{spec})
+	if err != nil {
+		return SourceRules{Problem: err.Error()}, nil
+	}
+	if spec.Kind == rules.StarterSpec {
+		source.Note = "only the built-in starter rules ran; run pug setup to install the opengrep rules"
+	}
+	return source, nil
+}
+
+func composeSource(specs []rules.Spec) (SourceRules, error) {
 	sources, missing, err := rules.Resolve(specs)
 	if err != nil {
-		return err
+		return SourceRules{}, err
 	}
-	o.missingPacks = missing
 	if len(missing) > 0 {
-		return nil
+		return SourceRules{Problem: fmt.Sprintf("rule pack %s not installed; run: pug rules install %s", strings.Join(missing, ", "), strings.Join(missing, " "))}, nil
 	}
 	ruleset, err := rules.Compose(sources)
 	if err != nil {
-		return err
+		return SourceRules{}, err
 	}
-	o.ruleset = &ruleset
-	return nil
+	return SourceRules{Ruleset: ruleset}, nil
 }
 
 func ValidateURL(raw string) error {
@@ -178,11 +189,6 @@ func Validate(options *Options) error {
 			return fmt.Errorf("resolve rules: %w", err)
 		}
 	}
-	if slices.Contains(options.Checks, "source") {
-		if err := options.resolveRules(); err != nil {
-			return err
-		}
-	}
 	for name, path := range map[string]string{"schema": options.Schema, "templates": options.Templates} {
 		if path == "" {
 			continue
@@ -244,7 +250,7 @@ func Scan(ctx context.Context, options Options, executor runner.Executor) report
 		r.Limitations = append(r.Limitations,
 			"Scans inspect the working tree, not only the PR diff; files may change during a scan.",
 			"Only the opt-in secrets-history check reads Git history, and it covers commits, not uncommitted changes.",
-			"Source checks run only the selected rules, by default a small starter pack; Actions linting is not a complete workflow security audit.")
+			"Source checks run only the selected rules; Actions linting is not a complete workflow security audit.")
 	}
 	if options.Kind == "app" {
 		r.Limitations = append(r.Limitations,
@@ -273,11 +279,10 @@ type plan struct {
 	parser     func([]byte) ([]report.Finding, error)
 	accepted   map[int]bool
 	container  string
-	// mount is a host directory bind-mounted writable into image; files the
-	// container writes there may be owned by a uid the host user cannot remove.
-	mount string
-	image string
-	rules *report.RuleProvenance
+	mount      string
+	image      string
+	rules      *report.RuleProvenance
+	notes      []string
 }
 
 func buildPlan(options Options, name, temp string) (plan, error) {
@@ -290,38 +295,36 @@ func buildPlan(options Options, name, temp string) (plan, error) {
 	}
 	switch name {
 	case "secrets":
-		// A separate finding exit code keeps scanner errors distinct from discovered leaks.
 		p.invocation.Args = []string{"dir", options.Target, "--no-banner", "--redact=100", "--exit-code=10", "--report-format=sarif", "--report-path", artifact}
 		p.accepted[10] = true
 	case "secrets-history":
 		if _, err := os.Stat(filepath.Join(options.Target, ".git")); err != nil {
 			return p, fmt.Errorf("target has no .git entry; scan the repository root to read its history")
 		}
-		// Verification would send candidate secrets to provider APIs, and self-update would replace the pinned binary.
 		repo := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(options.Target), "/")}
-		// URI flags every user:password URL; on Pug's own history that was 104 test-fixture findings.
 		p.invocation.Args = []string{"git", repo.String(), "--no-verification", "--no-update", "--no-color", "--json", "--fail", "--fail-on-scan-errors", "--exclude-detectors=URI"}
-		// TruffleHog clones into TMPDIR; inside the workspace, cleanup removes the clone even after a timeout.
 		p.invocation.Env = append(os.Environ(), "TMPDIR="+temp)
 		p.artifact = ""
 		p.parser = parseTruffleHog
 		p.accepted[183] = true
 	case "source":
-		if options.ruleset == nil && len(options.missingPacks) == 0 {
-			if err := options.resolveRules(); err != nil {
-				return p, err
-			}
+		if options.Source.Problem != "" {
+			return p, errors.New(options.Source.Problem)
 		}
-		if missing := options.missingPacks; len(missing) > 0 {
-			return p, fmt.Errorf("rule pack %s not installed; run: pug rules install %s", strings.Join(missing, ", "), strings.Join(missing, " "))
+		ruleset := options.Source.Ruleset
+		if len(ruleset.Config) == 0 {
+			return p, fmt.Errorf("source rules were not resolved before the scan")
 		}
-		if err := os.WriteFile(filepath.Join(temp, "rules.yml"), options.ruleset.Config, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(temp, "rules.yml"), ruleset.Config, 0o600); err != nil {
 			return p, fmt.Errorf("write composed rules: %w", err)
 		}
-		provenance := options.ruleset.Provenance
-		p.rules = &provenance
-		// OpenGrep prefixes rule IDs with the config's directory relative to the working
-		// directory; running beside the config keeps IDs, and so fingerprints, stable.
+		p.rules = &ruleset.Provenance
+		if skipped := len(ruleset.Provenance.Unresolved); skipped > 0 {
+			p.notes = append(p.notes, fmt.Sprintf("skipped %d profile entries that name no installed rule; see rules.unresolved", skipped))
+		}
+		if options.Source.Note != "" {
+			p.notes = append(p.notes, options.Source.Note)
+		}
 		p.invocation.Args = []string{"scan", "--config", "rules.yml", "--sarif", "--output", artifact, "--disable-version-check", options.Target}
 	case "dependencies":
 		p.invocation.Args = []string{"fs", "--scanners", "vuln", "--format", "sarif", "--output", artifact, options.Target}
@@ -373,8 +376,6 @@ func buildPlan(options Options, name, temp string) (plan, error) {
 			expected[port] = true
 			spec += "," + strconv.Itoa(port)
 		}
-		// Connect scans need no privileges, unlike SYN, which falls back silently; -Pn leaves liveness to --expect.
-		// 500 packets per second with naabu's default retries; all 65535 ports can exceed the default --timeout.
 		p.invocation.Args = []string{"-host", options.Target, "-p", spec, "-s", "c", "-Pn", "-rate", "500", "-json", "-silent", "-duc", "-no-color", "-no-stdin"}
 		p.invocation.Env = tools.IsolatedEnv("naabu", temp)
 		p.artifact = ""
@@ -387,7 +388,6 @@ func buildPlan(options Options, name, temp string) (plan, error) {
 		if err := os.Mkdir(work, 0o777); err != nil {
 			return p, fmt.Errorf("create ZAP report directory: %w", err)
 		}
-		// Only the nested directory is writable by the container; its host parent remains private.
 		if err := os.Chmod(work, 0o777); err != nil {
 			return p, err
 		}
@@ -445,7 +445,7 @@ func runCheck(ctx context.Context, options Options, name string, executor runner
 	version := executor.Run(versionCtx, runner.Invocation{Program: p.invocation.Program, Args: tools.VersionArgs(p.invocation.Program), Dir: temp, Env: p.invocation.Env})
 	versionCancel()
 	if errors.Is(version.Err, exec.ErrNotFound) {
-		check.Status, check.Reason = "unavailable", "executable not found on PATH: "+p.invocation.Program
+		check.Status, check.Reason = "unavailable", p.invocation.Program+" is not installed"
 		return check
 	}
 	if version.Err == nil && !version.Truncated && len(version.Stdout) <= 4096 && len(version.Stderr) <= 4096 {
@@ -506,7 +506,6 @@ func runCheck(ctx context.Context, options Options, name string, executor runner
 		check.Reason, err = joinReason(check.Reason, partial.Error()), nil
 	}
 	if err != nil {
-		// Parser errors contain metadata only, never raw scanner output or secret values.
 		check.Reason = "invalid or incomplete scanner report: " + err.Error()
 		return check
 	}
@@ -514,19 +513,13 @@ func runCheck(ctx context.Context, options Options, name string, executor runner
 		check.Reason = "scanner returned a finding exit code but its report has no findings"
 		return check
 	}
-	if p.rules != nil && len(p.rules.Unresolved) > 0 {
-		check.Reason = joinReason(check.Reason, fmt.Sprintf("skipped %d profile entries that name no installed rule; see rules.unresolved", len(p.rules.Unresolved)))
+	for _, note := range p.notes {
+		check.Reason = joinReason(check.Reason, note)
 	}
 	check.Status = "completed"
 	return check
 }
 
-// cleanupWorkspace removes the private scanner workspace. A container writing
-// into a bind mount can leave entries owned by its own uid (ZAP runs as uid 1000)
-// that the host user cannot delete, so when host removal fails and the plan
-// used a mount, a short-lived container from the same image, running as the
-// image's default user (the writer), empties the mounted directory first. Only
-// the nested mount is exposed; the private parent is never mounted or chmodded.
 func cleanupWorkspace(ctx context.Context, executor runner.Executor, temp string, p plan) error {
 	err := os.RemoveAll(temp)
 	if err == nil || p.mount == "" || p.image == "" {
@@ -538,15 +531,10 @@ func cleanupWorkspace(ctx context.Context, executor runner.Executor, temp string
 	return os.RemoveAll(temp)
 }
 
-// purgeCommand restores owner access to each directory before find descends
-// into it (the host-owned mount root itself cannot be chmodded, which stops
-// chmod -R early), deletes everything below the mount depth-first, then
-// verifies the mount is empty because busybox find -delete exits 0 on failure.
 const purgeCommand = `find /pug-clean -mindepth 1 -type d -exec chmod u+rwx {} \; 2>/dev/null; ` +
 	`find /pug-clean -mindepth 1 -delete; [ -z "$(ls -A /pug-clean)" ]`
 
 func purgeMount(ctx context.Context, executor runner.Executor, image, dir, container string) error {
-	// Runs during cleanup, so it must not inherit a cancelled scan context; it is bounded instead.
 	purgeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	result := executor.Run(purgeCtx, runner.Invocation{Program: "docker", Args: []string{
@@ -580,7 +568,6 @@ func repoRelative(target, location string) string {
 	return filepath.ToSlash(rel)
 }
 
-// joinReason appends note to an existing reason without a dangling separator.
 func joinReason(reason, note string) string {
 	if reason == "" {
 		return note

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -39,6 +40,21 @@ type Source struct {
 type Ruleset struct {
 	Config     []byte
 	Provenance report.RuleProvenance
+}
+
+func Default() (Spec, error) {
+	home, err := tools.Home()
+	if err != nil {
+		return Spec{Kind: StarterSpec}, nil
+	}
+	installed, err := Installed(home, DefaultPack)
+	if err != nil {
+		return Spec{}, err
+	}
+	if !installed {
+		return Spec{Kind: StarterSpec}, nil
+	}
+	return Spec{Kind: PackSpec, Name: DefaultPack, Profile: SecurityProfile}, nil
 }
 
 func Resolve(specs []Spec) ([]Source, []string, error) {
@@ -78,21 +94,17 @@ func Resolve(specs []Spec) ([]Source, []string, error) {
 					return nil, nil, err
 				}
 			}
-			dir := Dir(home, spec.Name)
-			info, err := os.Stat(dir)
-			if errors.Is(err, fs.ErrNotExist) {
+			installed, err := Installed(home, spec.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !installed {
 				if !slices.Contains(missing, spec.Name) {
 					missing = append(missing, spec.Name)
 				}
 				continue
 			}
-			if err != nil {
-				return nil, nil, fmt.Errorf("inspect rule pack: %w", err)
-			}
-			if !info.IsDir() {
-				return nil, nil, fmt.Errorf("rule pack %s must be a directory", spec.Name)
-			}
-			source, err := directorySource(spec, spec.Name, dir)
+			source, err := directorySource(spec, spec.Name, Dir(home, spec.Name))
 			if err != nil {
 				return nil, nil, err
 			}
@@ -200,8 +212,37 @@ func (c *composer) addPack(source Source, spec string) error {
 		defer root.Close()
 		source.Files = root.FS()
 	}
-	allowed := map[string]bool{}
-	err := fs.WalkDir(source.Files, ".", func(name string, entry fs.DirEntry, err error) error {
+	p, err := loadPack(source, spec)
+	if err != nil {
+		return err
+	}
+	selected, unresolved, err := p.choose(source.Spec.Profile)
+	if err != nil {
+		return err
+	}
+	for _, r := range selected {
+		if err := c.add(r.id, r.node, spec); err != nil {
+			return fmt.Errorf("rules %s: %w", spec, err)
+		}
+	}
+	for _, entry := range unresolved {
+		c.provenance.Unresolved = append(c.provenance.Unresolved, spec+" "+entry)
+	}
+	return nil
+}
+
+type pack struct {
+	name     string
+	spec     string
+	files    fs.FS
+	allowed  map[string]bool
+	profiles []string
+	loaded   map[string][]rule
+}
+
+func loadPack(source Source, spec string) (*pack, error) {
+	p := &pack{name: source.Name, spec: spec, files: source.Files, allowed: map[string]bool{}, loaded: map[string][]rule{}}
+	err := fs.WalkDir(p.files, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -217,113 +258,139 @@ func (c *composer) addPack(source Source, spec string) error {
 		ext := path.Ext(name)
 		fixture := strings.HasSuffix(name, ".test.yml") || strings.HasSuffix(name, ".test.yaml") || strings.Contains(entry.Name(), ".fixed.")
 		if (ext == ".yml" || ext == ".yaml") && !fixture {
-			allowed[name] = true
+			p.allowed[name] = true
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("rules %s: %w", spec, err)
+		return nil, fmt.Errorf("rules %s: %w", spec, err)
 	}
-	files := map[string][]rule{}
-	addFile := func(name string, keep func(string) bool) (bool, error) {
-		if !allowed[name] {
-			return false, fs.ErrNotExist
-		}
-		rules, ok := files[name]
-		if !ok {
-			var err error
-			rules, err = readRules(source.Files, name)
-			if errors.Is(err, errNotRules) {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			for _, r := range rules {
-				mappingValue(r.node, "id").Value = qualify(source.Name, name, r.id)
-			}
-			files[name] = rules
-		}
-		found := false
-		for _, r := range rules {
-			if !keep(r.id) {
-				continue
-			}
-			found = true
-			if err := c.add(qualify(source.Name, name, r.id), r.node, spec); err != nil {
-				return false, err
-			}
-		}
-		return found, nil
-	}
-	profiles, err := profileNames(source.Files)
+	p.profiles, err = profileNames(p.files)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	profile := source.Spec.Profile
-	if profile == "" && slices.Contains(profiles, "default") {
+	return p, nil
+}
+
+func (p *pack) file(name string) ([]rule, error) {
+	if !p.allowed[name] {
+		return nil, fs.ErrNotExist
+	}
+	if rules, ok := p.loaded[name]; ok {
+		return rules, nil
+	}
+	rules, err := readRules(p.files, name)
+	if err != nil && !errors.Is(err, errNotRules) {
+		return nil, err
+	}
+	for i := range rules {
+		rules[i].id = qualify(p.name, name, rules[i].id)
+		mappingValue(rules[i].node, "id").Value = rules[i].id
+	}
+	p.loaded[name] = rules
+	return rules, nil
+}
+
+func (p *pack) choose(profile string) ([]rule, []string, error) {
+	if profile == "" && slices.Contains(p.profiles, "default") {
 		profile = "default"
 	}
-	if profile == "" {
-		names := make([]string, 0, len(allowed))
-		for name := range allowed {
-			names = append(names, name)
+	switch {
+	case slices.Contains(p.profiles, profile):
+		return p.listed(profile)
+	case profile == "":
+		selected, err := p.every()
+		return selected, nil, err
+	case profile == SecurityProfile:
+		selected, err := p.every()
+		if err != nil {
+			return nil, nil, err
 		}
-		slices.Sort(names)
-		for _, name := range names {
-			if _, err := addFile(name, func(string) bool { return true }); err != nil {
-				return fmt.Errorf("rules %s: %w", spec, err)
-			}
+		selected = slices.DeleteFunc(selected, func(r rule) bool { return !isSecurityRule(r) })
+		if len(selected) == 0 {
+			return nil, nil, fmt.Errorf("rule pack %s has no profile %q and no rules with metadata category security; profiles: %s", p.name, profile, strings.Join(p.profiles, ", "))
 		}
-		return nil
+		return selected, nil, nil
+	default:
+		return nil, nil, fmt.Errorf("rule pack %s has no profile %q; profiles: %s", p.name, profile, strings.Join(p.profiles, ", "))
 	}
-	if !slices.Contains(profiles, profile) {
-		return fmt.Errorf("rule pack %s has no profile %q; profiles: %s", source.Name, profile, strings.Join(profiles, ", "))
+}
+
+func (p *pack) every() ([]rule, error) {
+	all := []rule{}
+	for _, name := range slices.Sorted(maps.Keys(p.allowed)) {
+		rules, err := p.file(name)
+		if err != nil {
+			return nil, fmt.Errorf("rules %s: %w", p.spec, err)
+		}
+		all = append(all, rules...)
 	}
-	list, err := readFile(source.Files, path.Join("configs", profile+".list"))
+	return all, nil
+}
+
+func (p *pack) listed(profile string) ([]rule, []string, error) {
+	list, err := readFile(p.files, path.Join("configs", profile+".list"))
 	if err != nil {
-		return fmt.Errorf("rules %s: %w", spec, err)
+		return nil, nil, fmt.Errorf("rules %s: %w", p.spec, err)
 	}
+	selected, unresolved := []rule{}, []string{}
 	lines := bufio.NewScanner(bytes.NewReader(list))
 	for lines.Scan() {
 		entry := strings.TrimSpace(lines.Text())
 		if entry == "" || strings.HasPrefix(entry, "#") {
 			continue
 		}
-		resolved, err := addEntry(entry, addFile)
+		r, found, err := p.entry(entry)
 		if err != nil {
-			return fmt.Errorf("rules %s: %w", spec, err)
+			return nil, nil, fmt.Errorf("rules %s: %w", p.spec, err)
 		}
-		if !resolved {
-			c.provenance.Unresolved = append(c.provenance.Unresolved, spec+" "+entry)
+		if !found {
+			unresolved = append(unresolved, entry)
+			continue
 		}
+		selected = append(selected, r)
 	}
 	if err := lines.Err(); err != nil {
-		return fmt.Errorf("read rules profile %s: %w", spec, err)
+		return nil, nil, fmt.Errorf("read rules profile %s: %w", p.spec, err)
 	}
-	return nil
+	return selected, unresolved, nil
 }
 
-// addEntry adds the rule a "path:id" profile entry names. Profiles list
-// some files with the other of .yaml and .yml, so both are tried.
-func addEntry(entry string, addFile func(string, func(string) bool) (bool, error)) (bool, error) {
+func (p *pack) entry(entry string) (rule, bool, error) {
 	i := strings.LastIndex(entry, ":")
 	if i <= 0 {
-		return false, nil
+		return rule{}, false, nil
 	}
 	name, id := entry[:i], entry[i+1:]
 	stem := strings.TrimSuffix(strings.TrimSuffix(name, ".yaml"), ".yml")
 	for _, candidate := range []string{name, stem + ".yaml", stem + ".yml"} {
 		if !fs.ValidPath(candidate) {
-			return false, nil
+			return rule{}, false, nil
 		}
-		found, err := addFile(candidate, func(ruleID string) bool { return ruleID == id })
+		rules, err := p.file(candidate)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		return found, err
+		if err != nil {
+			return rule{}, false, err
+		}
+		qualified := qualify(p.name, candidate, id)
+		n := slices.IndexFunc(rules, func(r rule) bool { return r.id == qualified })
+		if n < 0 {
+			return rule{}, false, nil
+		}
+		return rules[n], true, nil
 	}
-	return false, nil
+	return rule{}, false, nil
+}
+
+func isSecurityRule(r rule) bool {
+	metadata := mappingValue(r.node, "metadata")
+	if metadata == nil {
+		return false
+	}
+	category := mappingValue(metadata, "category")
+	return category != nil && category.Value == SecurityProfile
 }
 
 func qualify(pack, name, id string) string {

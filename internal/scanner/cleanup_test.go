@@ -11,9 +11,6 @@ import (
 	"github.com/josh-billington/pug/internal/runner"
 )
 
-// lockedWorkspace builds temp/zap/locked/report.json with the locked directory
-// read-only, which a non-root host user cannot empty with os.RemoveAll. This
-// stands in for a container-owned directory the host has no rights over.
 func lockedWorkspace(t *testing.T) (temp, work string) {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -38,12 +35,11 @@ func lockedWorkspace(t *testing.T) (temp, work string) {
 	return temp, work
 }
 
-// purgeExecutor simulates the cleanup container by emptying the mounted directory.
 func purgeExecutor(t *testing.T, calls *[]runner.Invocation, exit int) runner.Executor {
 	return executorFunc(func(_ context.Context, i runner.Invocation) runner.Result {
 		*calls = append(*calls, i)
 		if i.Program != "docker" || len(i.Args) == 0 || i.Args[0] != "run" {
-			return runner.Result{} // docker rm / ps: container already gone
+			return runner.Result{}
 		}
 		if exit != 0 {
 			return runner.Result{ExitCode: exit}

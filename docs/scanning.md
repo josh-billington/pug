@@ -26,7 +26,11 @@ see [checks](commands.md#checks) for the tool and scope of each check. a missing
 
 ## use a rule pack
 
-the `source` check runs four starter rules by default. rule packs add upstream opengrep rules. `pug rules install` requires git and fetches rules from upstream. a source scan reads the installed files and does not fetch rules.
+the `source` check runs the security rules from the `opengrep` pack by default, the same as `--rules opengrep:security`. `pug setup` installs the pack at a pinned commit. if the pack is not installed, the check runs only four built-in starter rules and says so in its `reason`. to choose the starter rules yourself, pass `--rules starter`.
+
+to add the pack's correctness, style, and other rules, pass `--rules opengrep`. expect more findings that are not vulnerabilities.
+
+other packs replace the default when you pass them with `--rules`. `pug rules install` requires git and fetches rules from upstream. a source scan reads the installed files and does not fetch rules.
 
 1. install the pack.
 
@@ -51,7 +55,7 @@ pug scan /path/to/repo -c source --rules amplify:security-audit,semgrep-rules
 
 a pack without a profile in `--rules` uses `configs/default.list` if that file exists. otherwise it uses every rule file. pass `--rules` more than once, or separate values with commas, to combine packs, profiles, the starter rules, local rule files, and directories such as `./team-rules` or `./team-rules:audit`. see [rule packs](commands.md#rule-packs) for layout and file selection.
 
-the `opengrep` and `amplify` packs use LGPL-2.1 with the Commons Clause, which restricts selling the rules. pug does not ship these packs. each user fetches them from upstream with `pug rules install`. review the license before you use a pack.
+the `opengrep` and `amplify` packs use LGPL-2.1 with the Commons Clause, which restricts selling the rules. pug does not ship these packs. each user fetches them from upstream with `pug setup` or `pug rules install`. review the license before you use a pack.
 
 if a selected pack is not installed, the `source` check is skipped. its reason is the install command, and the report is incomplete.
 
@@ -161,4 +165,4 @@ ZAP crawls the target and sends active test requests. use a disposable environme
 
 on a Linux VPS, replace the URL with an address the ZAP container can reach. inside that container, `127.0.0.1` refers to the container itself. pug does not configure Docker networking.
 
-if setup used a custom image, pass the same `--zap-image` reference to the scan. ZAP uses `--pull=never`, so the image must already be installed.
+if setup used a custom image, pass the same `--zap-image` reference to the scan. ZAP uses `--pull=never`, so the image must already be installed. to pull it as part of the scan, pass `--setup`.

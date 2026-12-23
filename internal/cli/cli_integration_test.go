@@ -53,7 +53,6 @@ func TestLiveFindingExitCodes(t *testing.T) {
 	}
 }
 
-// ruleRepo commits files to a new Git repository in dir and returns the commit.
 func ruleRepo(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	for name, body := range files {

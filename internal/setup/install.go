@@ -19,8 +19,6 @@ import (
 	"time"
 )
 
-// Release asset digests from the upstream GitHub release API, pinned at build time.
-//
 //go:embed releases.json
 var releaseData []byte
 
@@ -70,7 +68,6 @@ func download(ctx context.Context, client *http.Client, a asset, destination io.
 	return nil
 }
 
-// Copy only the named binary, never archive paths, permissions, or symlinks.
 func extract(file *os.File, url, name string, destination io.Writer) error {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err

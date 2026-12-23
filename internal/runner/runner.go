@@ -1,4 +1,3 @@
-// Package runner executes tools without a shell, with cancellation and bounded output.
 package runner
 
 import (

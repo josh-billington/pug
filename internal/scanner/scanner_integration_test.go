@@ -64,8 +64,8 @@ func TestRealRepositoryScanners(t *testing.T) {
 			fixtureFile(t, repo, "Dockerfile", "FROM alpine:3.18\nUSER root\nCMD [\"sh\"]\n")
 			fixtureFile(t, repo, "package.json", `{"name":"pug-vulnerable-fixture","version":"1.0.0","dependencies":{"lodash":"4.17.20"}}`)
 			fixtureFile(t, repo, "package-lock.json", `{"name":"pug-vulnerable-fixture","version":"1.0.0","lockfileVersion":2,"packages":{"":{"dependencies":{"lodash":"4.17.20"}},"node_modules/lodash":{"version":"4.17.20","resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"}},"dependencies":{"lodash":{"version":"4.17.20"}}}`)
-			options := Options{Kind: "repo", Target: repo, Checks: []string{tt.name}, Timeout: 3 * time.Minute, Version: "integration"}
-			if err := Validate(&options); err != nil {
+			options := Options{Kind: "repo", Target: repo, Checks: []string{tt.name}, Rules: []rules.Spec{{Kind: rules.StarterSpec}}, Timeout: 3 * time.Minute, Version: "integration"}
+			if err := prepare(&options); err != nil {
 				t.Fatal(err)
 			}
 			r := Scan(t.Context(), options, runner.Local{})
@@ -116,7 +116,7 @@ func TestRealOpenGrepPartialParseCompletesWithoutStrict(t *testing.T) {
 			fixtureFile(t, repo, "bad.rb", "def broken(\n  eval(x\nclass << <<< end end end )))\n")
 			rulesFile := fixtureFile(t, t.TempDir(), "rules.yml", tt.rules)
 			options := Options{Kind: "repo", Target: repo, Checks: []string{"source"}, Rules: []rules.Spec{{Kind: rules.PathSpec, Path: rulesFile}}, Timeout: 3 * time.Minute, Version: "integration"}
-			if err := Validate(&options); err != nil {
+			if err := prepare(&options); err != nil {
 				t.Fatal(err)
 			}
 			check := Scan(t.Context(), options, runner.Local{}).Checks[0]
@@ -192,7 +192,7 @@ func TestRealRulePackScan(t *testing.T) {
 	scan := func() report.Report {
 		options := Options{Kind: "repo", Target: repo, Checks: []string{"source"}, Timeout: 3 * time.Minute, Version: "integration",
 			Rules: []rules.Spec{{Kind: rules.PackSpec, Name: spec.Name}}}
-		if err := Validate(&options); err != nil {
+		if err := prepare(&options); err != nil {
 			t.Fatal(err)
 		}
 		return Scan(t.Context(), options, runner.Local{})
@@ -331,7 +331,6 @@ func TestRealPortScan(t *testing.T) {
 		t.Fatalf("real naabu did not report only %s:\n%s", want, data)
 	}
 	t.Logf("ports: %d findings, tool %s", len(r.Findings()), r.Checks[0].Version)
-	// Nothing answers on the closed port, so expecting it must not pass as clean.
 	if down := scan(closed); down.Complete || down.Checks[0].Status != "failed" {
 		data, _ := json.MarshalIndent(down, "", "  ")
 		t.Fatalf("scan with no expected port answering was reported complete:\n%s", data)
@@ -372,7 +371,6 @@ func TestRealApplicationScanners(t *testing.T) {
 	}
 }
 
-// TestRealZAP requires Docker Desktop so the container can reach the host fixture.
 func TestRealZAP(t *testing.T) {
 	image := os.Getenv("PUG_TEST_ZAP_IMAGE")
 	if image == "" {
@@ -418,10 +416,6 @@ func TestRealZAP(t *testing.T) {
 	t.Logf("zap: %d findings from %d live requests; scanner exit %d; evidence %s", len(r.Findings()), requests.Load(), r.Checks[0].ExitCode, r.Checks[0].EvidenceSHA256)
 }
 
-// TestZAPWorkspaceCleanup has the ZAP image's own user create a locked
-// directory in the bind mount, which the host cannot remove (on Linux it is
-// owned by uid 1000; on any host its 0500 mode blocks unlinking), then checks
-// the container cleanup fallback removes it without touching the private parent.
 func TestZAPWorkspaceCleanup(t *testing.T) {
 	image := os.Getenv("PUG_TEST_ZAP_IMAGE")
 	if image == "" {
@@ -449,8 +443,6 @@ func TestZAPWorkspaceCleanup(t *testing.T) {
 		t.Fatalf("seed container failed (exit %d): %s", seed.ExitCode, seed.Stderr)
 	}
 	if err := os.RemoveAll(temp); err == nil {
-		// Docker Desktop's file sharing maps container-written files to the host
-		// user and keeps their modes virtual, so the host can always remove them.
 		t.Skip("host removed the container-created directory; run against a native Linux Docker daemon as a non-root uid other than 1000")
 	}
 	info, err := os.Stat(temp)

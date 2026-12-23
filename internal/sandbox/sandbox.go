@@ -1,4 +1,3 @@
-// Package sandbox runs an explicitly selected command against an isolated source snapshot.
 package sandbox
 
 import (
@@ -90,7 +89,6 @@ func Run(ctx context.Context, options Options, executor runner.Executor, version
 	if err := os.WriteFile(launcher, []byte(launchScript(options)), 0o644); err != nil {
 		return r, fmt.Errorf("write sandbox launcher: %w", err)
 	}
-	// The container user (65534) must read the launcher regardless of the host umask.
 	if err := os.Chmod(launcher, 0o644); err != nil {
 		return r, fmt.Errorf("set sandbox launcher permissions: %w", err)
 	}
@@ -266,8 +264,6 @@ func snapshot(ctx context.Context, repo, stage string, executor runner.Executor)
 	return strings.TrimSpace(string(commit)), omitted, nil
 }
 
-// shareTree makes the staged snapshot readable and traversable by the unprivileged
-// container user, independent of the host umask, while preserving executable bits.
 func shareTree(root string) error {
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {

@@ -1,4 +1,3 @@
-// Package setup installs missing scanners without requiring a system package manager.
 package setup
 
 import (
@@ -12,8 +11,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/josh-billington/pug/internal/rules"
 	"github.com/josh-billington/pug/internal/runner"
 	"github.com/josh-billington/pug/internal/scanner"
 	"github.com/josh-billington/pug/internal/tools"
@@ -23,15 +24,40 @@ var NativeTools = []string{"gitleaks", "actionlint", "opengrep", "trivy", "nucle
 
 var RepositoryTools = []string{"gitleaks", "actionlint", "opengrep", "trivy"}
 
-// OptionalTools back opt-in checks and install only when named with --tools.
 var OptionalTools = []string{"trufflehog", "naabu"}
 
+const DefaultTimeout = 10 * time.Minute
+
 type Options struct {
-	CheckOnly bool
+	Tools     []string
+	Database  bool
+	RulePack  bool
 	WithZAP   bool
+	WithSkill bool
+	CheckOnly bool
 	ZAPImage  string
 	Timeout   time.Duration
-	Tools     []string
+}
+
+func ForScan(checks []string, defaultRules bool, zapImage string) Options {
+	return Options{
+		Tools:    ToolsFor(checks),
+		Database: slices.Contains(checks, "dependencies") || slices.Contains(checks, "image"),
+		RulePack: slices.Contains(checks, "source") && defaultRules,
+		WithZAP:  slices.Contains(checks, "zap"),
+		ZAPImage: zapImage,
+		Timeout:  DefaultTimeout,
+	}
+}
+
+func ToolsFor(checks []string) []string {
+	names := []string{}
+	for _, check := range checks {
+		if name := scanner.Tools[check]; Supported(name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 type Tool struct {
@@ -42,33 +68,44 @@ type Tool struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
+func (t Tool) OK() bool { return t.Status == "ready" || t.Status == "installed" }
+
 type Result struct {
-	Ready    bool   `json:"ready"`
-	Home     string `json:"home"`
-	Tools    []Tool `json:"tools"`
-	Docker   Tool   `json:"docker"`
-	Git      Tool   `json:"git"`
-	ZAP      *Tool  `json:"zap,omitempty"`
-	NextStep string `json:"next_step"`
+	Ready     bool   `json:"ready"`
+	Home      string `json:"home"`
+	Tools     []Tool `json:"tools"`
+	Resources []Tool `json:"resources,omitempty"`
+	Docker    Tool   `json:"docker"`
+	Git       Tool   `json:"git"`
+	ZAP       *Tool  `json:"zap,omitempty"`
+	NextStep  string `json:"next_step"`
+}
+
+func (r Result) ready() bool {
+	for _, tool := range r.Tools {
+		if !tool.OK() {
+			return false
+		}
+	}
+	return r.ZAP == nil || r.ZAP.OK()
 }
 
 func Validate(options Options) error {
 	if options.Timeout <= 0 || options.Timeout > time.Hour {
 		return fmt.Errorf("setup timeout must be greater than zero and at most 1h")
 	}
-	if len(options.Tools) == 0 {
+	if len(options.Tools) == 0 && !options.Database && !options.RulePack && !options.WithZAP && !options.WithSkill {
 		return fmt.Errorf("select at least one tool")
 	}
 	seen := map[string]bool{}
 	for _, name := range options.Tools {
-		valid := false
-		for _, supported := range append(slices.Clone(NativeTools), OptionalTools...) {
-			valid = valid || name == supported
-		}
-		if !valid || seen[name] {
+		if !Supported(name) || seen[name] {
 			return fmt.Errorf("unknown or repeated tool %q", name)
 		}
 		seen[name] = true
+	}
+	if options.Database && !seen["trivy"] {
+		return fmt.Errorf("the vulnerability database requires trivy")
 	}
 	if options.WithZAP && !scanner.ValidImage(options.ZAPImage) {
 		return fmt.Errorf("ZAP image must be pinned by sha256 digest")
@@ -76,11 +113,22 @@ func Validate(options Options) error {
 	return nil
 }
 
+func Supported(name string) bool {
+	return slices.Contains(NativeTools, name) || slices.Contains(OptionalTools, name)
+}
+
+type runFunc func(context.Context, runner.Invocation) runner.Result
+
+func (f runFunc) Run(ctx context.Context, invocation runner.Invocation) runner.Result {
+	return f(ctx, invocation)
+}
+
 type engine struct {
 	home     string
 	platform string
+	userHome func() (string, error)
 	lookup   func(string) (string, error)
-	run      func(context.Context, runner.Invocation) runner.Result
+	run      runFunc
 	install  func(context.Context, string) (string, error)
 }
 
@@ -92,90 +140,196 @@ func Run(ctx context.Context, options Options, progress io.Writer) (Result, erro
 	if err != nil {
 		return Result{}, err
 	}
-	e := engine{home: home, platform: currentPlatform(), lookup: tools.LookPath, run: (runner.Local{}).Run}
+	e := engine{home: home, platform: currentPlatform(), userHome: os.UserHomeDir, lookup: tools.LookPath, run: (runner.Local{}).Run}
 	e.install = e.installTool
 	return e.setup(ctx, options, progress), nil
 }
 
-func (e engine) setup(ctx context.Context, options Options, progress io.Writer) Result {
-	result := Result{Ready: true, Home: e.home, Tools: []Tool{}, NextStep: nextStep(options.Tools)}
-	for _, name := range options.Tools {
-		if ctx.Err() != nil {
-			result.Ready = false
-			result.Tools = append(result.Tools, Tool{Name: name, Status: "failed", Detail: "setup cancelled"})
-			continue
-		}
-		tool := Tool{Name: name, Status: "missing"}
-		toolCtx, cancel := context.WithTimeout(ctx, options.Timeout)
-		binary, err := e.lookup(name)
-		if errors.Is(err, exec.ErrNotFound) && !options.CheckOnly {
-			fmt.Fprintf(progress, "Installing %s...\n", name)
-			binary, err = e.install(toolCtx, name)
-			tool.Status = "installed"
-		} else if err == nil {
-			tool.Status = "ready"
-		}
-		if err == nil {
-			tool.Path = binary
-			tool.Version, err = e.version(toolCtx, name, binary)
-		}
-		cancel()
-		if err != nil {
-			tool.Status = "failed"
-			if options.CheckOnly && errors.Is(err, exec.ErrNotFound) {
-				tool.Status = "missing"
-				tool.Detail = "run pug setup to install missing tools"
-			} else {
-				tool.Detail = tools.Summarize(err.Error(), detailLimit)
-			}
-			result.Ready = false
-		}
-		result.Tools = append(result.Tools, tool)
-		fmt.Fprintf(progress, "  %-14s %s", name, tool.Status)
-		if tool.Version != "" {
-			fmt.Fprintf(progress, "  %s", tool.Version)
-		}
-		if tool.Detail != "" {
-			fmt.Fprintf(progress, "  %s", tool.Detail)
-		}
-		fmt.Fprintln(progress)
+const cancelled = "setup cancelled"
+
+type progressLog struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (p *progressLog) printf(format string, args ...any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fmt.Fprintf(p.w, format, args...)
+}
+
+func (p *progressLog) tool(tool Tool) {
+	line := fmt.Sprintf("  %-18s %s", tool.Name, tool.Status)
+	if tool.Version != "" {
+		line += "  " + tool.Version
 	}
+	if tool.Detail != "" {
+		line += "  " + tool.Detail
+	}
+	p.printf("%s\n", line)
+}
+
+func (e engine) setup(ctx context.Context, options Options, output io.Writer) Result {
+	result := Result{Home: e.home, Tools: make([]Tool, len(options.Tools)), NextStep: nextStep(options)}
+	progress := &progressLog{w: output}
+	var group sync.WaitGroup
+	finished := map[string]chan struct{}{}
+	for index, name := range options.Tools {
+		done := make(chan struct{})
+		finished[name] = done
+		group.Go(func() {
+			defer close(done)
+			result.Tools[index] = e.tool(ctx, options, name, progress)
+		})
+	}
+	steps := []func() []Tool{}
+	if options.Database && !options.CheckOnly {
+		steps = append(steps, func() []Tool {
+			<-finished["trivy"]
+			trivy := result.Tools[slices.Index(options.Tools, "trivy")]
+			if !trivy.OK() {
+				return nil
+			}
+			return []Tool{e.database(ctx, options, trivy.Path, progress)}
+		})
+	}
+	if options.RulePack {
+		steps = append(steps, func() []Tool { return []Tool{e.rulePack(ctx, options, progress)} })
+	}
+	if options.WithSkill {
+		steps = append(steps, func() []Tool { return e.skills(ctx, options, progress) })
+	}
+	resources := make([][]Tool, len(steps))
+	for index, step := range steps {
+		group.Go(func() { resources[index] = step() })
+	}
+	group.Wait()
+	result.Resources = slices.Concat(resources...)
 	result.Docker = e.prerequisite(ctx, "docker", []string{"info", "--format", "{{.ServerVersion}}"}, "Install Docker and start its daemon for ZAP or sandbox commands.")
 	result.Git = e.prerequisite(ctx, "git", []string{"--version"}, "Install Git to use the sandbox.")
 	if options.WithZAP {
-		zap := Tool{Name: "zap", Status: "missing", Path: options.ZAPImage}
-		if result.Docker.Status != "ready" {
-			zap.Detail = "Start Docker, then rerun pug setup --with-zap."
-		} else {
-			zapCtx, cancel := context.WithTimeout(ctx, options.Timeout)
-			inspect := runner.Invocation{Program: "docker", Args: []string{"image", "inspect", options.ZAPImage}}
-			r := e.run(zapCtx, inspect)
-			if r.Err != nil && !options.CheckOnly && zapCtx.Err() == nil {
-				fmt.Fprintln(progress, "Pulling pinned ZAP image...")
-				r = e.run(zapCtx, runner.Invocation{Program: "docker", Args: []string{"pull", options.ZAPImage}})
-				if r.Err == nil {
-					r = e.run(zapCtx, inspect)
-				}
-			}
-			if r.Err == nil {
-				zap.Status = "ready"
-			} else {
-				zap.Detail = "ZAP image unavailable. Check Docker and registry access, then rerun pug setup --with-zap."
-			}
-			cancel()
-		}
+		zap := e.zap(ctx, options, result.Docker, progress)
 		result.ZAP = &zap
-		result.Ready = result.Ready && zap.Status == "ready"
 	}
+	result.Ready = result.ready()
 	if !result.Ready {
 		result.NextStep = "Check the tool errors above, then rerun pug setup."
 	}
 	return result
 }
 
-func nextStep(selected []string) string {
+func (e engine) tool(ctx context.Context, options Options, name string, progress *progressLog) (tool Tool) {
+	tool = Tool{Name: name, Status: "failed"}
+	defer func() { progress.tool(tool) }()
+	if ctx.Err() != nil {
+		tool.Detail = cancelled
+		return tool
+	}
+	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
+	defer cancel()
+	status := "ready"
+	binary, err := e.lookup(name)
+	if errors.Is(err, exec.ErrNotFound) {
+		if options.CheckOnly {
+			tool.Status, tool.Detail = "missing", "run pug setup --tools "+name+" to install it"
+			return tool
+		}
+		progress.printf("Installing %s...\n", name)
+		status = "installed"
+		binary, err = e.install(ctx, name)
+	}
+	if err == nil {
+		tool.Path = binary
+		tool.Version, err = e.version(ctx, name, binary)
+	}
+	if err != nil {
+		tool.Detail = tools.Summarize(err.Error(), detailLimit)
+		return tool
+	}
+	tool.Status = status
+	return tool
+}
+
+func (e engine) database(ctx context.Context, options Options, trivy string, progress *progressLog) (tool Tool) {
+	tool = Tool{Name: "trivy-db", Status: "failed"}
+	defer func() { progress.tool(tool) }()
+	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
+	defer cancel()
+	progress.printf("Fetching trivy's vulnerability database (about 2 GB on disk)...\n")
+	r := e.run(ctx, runner.Invocation{Program: trivy, Args: []string{"image", "--download-db-only", "--no-progress"}})
+	if r.Err != nil {
+		tool.Detail = tools.Summarize(fmt.Sprintf("download failed: %v; %s", r.Err, r.Stderr), detailLimit)
+		return tool
+	}
+	tool.Status = "ready"
+	return tool
+}
+
+func (e engine) rulePack(ctx context.Context, options Options, progress *progressLog) (tool Tool) {
+	tool = Tool{Name: "opengrep-rules", Status: "failed"}
+	defer func() { progress.tool(tool) }()
+	if ctx.Err() != nil {
+		tool.Detail = cancelled
+		return tool
+	}
+	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
+	defer cancel()
+	dir := rules.Dir(e.home, rules.DefaultPack)
+	status, commit := "ready", ""
+	present, err := rules.Installed(e.home, rules.DefaultPack)
+	switch {
+	case err != nil:
+	case present:
+		commit, err = rules.Commit(ctx, e.run, dir)
+	case options.CheckOnly:
+		tool.Status, tool.Detail = "missing", "run pug setup to install the opengrep rules"
+		return tool
+	default:
+		progress.printf("Installing the opengrep rules...\n")
+		status = "installed"
+		var spec rules.InstallSpec
+		spec, err = rules.ParseInstallSpec(rules.DefaultPack + "@" + rules.DefaultCommit)
+		if err == nil {
+			commit, err = rules.Install(ctx, e.run, e.home, spec)
+		}
+	}
+	if err != nil {
+		tool.Detail = tools.Summarize(err.Error(), detailLimit)
+		return tool
+	}
+	tool.Status, tool.Path, tool.Version = status, dir, commit[:min(12, len(commit))]
+	return tool
+}
+
+func (e engine) zap(ctx context.Context, options Options, docker Tool, progress *progressLog) (tool Tool) {
+	tool = Tool{Name: "zap", Status: "missing", Path: options.ZAPImage}
+	defer func() { progress.tool(tool) }()
+	if !docker.OK() {
+		tool.Detail = "Start Docker, then rerun pug setup --with-zap."
+		return tool
+	}
+	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
+	defer cancel()
+	inspect := runner.Invocation{Program: "docker", Args: []string{"image", "inspect", options.ZAPImage}}
+	r := e.run(ctx, inspect)
+	if r.Err != nil && !options.CheckOnly && ctx.Err() == nil {
+		progress.printf("Pulling pinned ZAP image...\n")
+		r = e.run(ctx, runner.Invocation{Program: "docker", Args: []string{"pull", options.ZAPImage}})
+		if r.Err == nil {
+			r = e.run(ctx, inspect)
+		}
+	}
+	if r.Err != nil {
+		tool.Detail = "ZAP image unavailable. Check Docker and registry access, then rerun pug setup --with-zap."
+		return tool
+	}
+	tool.Status = "ready"
+	return tool
+}
+
+func nextStep(options Options) string {
 	available := map[string]bool{}
-	for _, name := range selected {
+	for _, name := range options.Tools {
 		available[name] = true
 	}
 	checks, defaults := []string{}, 0
@@ -188,7 +342,6 @@ func nextStep(selected []string) string {
 		}
 	}
 	if len(checks) > 0 {
-		// Optional checks stay out of the suggestion once every default is ready.
 		selection := ""
 		if defaults != len(scanner.RepositoryChecks) {
 			selection = " -c " + strings.Join(checks, ",")
@@ -205,8 +358,15 @@ func nextStep(selected []string) string {
 		checks = append(checks, "exposure")
 		args += " --templates /path/to/reviewed-templates"
 	}
-	if len(checks) == 0 && available["naabu"] {
-		return "pug net 127.0.0.1 --ports 1-1024 --expect 22 --allow-active"
+	if len(checks) == 0 {
+		switch {
+		case available["naabu"]:
+			return "pug net 127.0.0.1 --ports 1-1024 --expect 22 --allow-active"
+		case options.WithZAP:
+			checks = append(checks, "zap")
+		default:
+			return "pug scan -o pug-report.json"
+		}
 	}
 	return "pug app http://127.0.0.1:8000 --allow-active --checks " + strings.Join(checks, ",") + args
 }
@@ -276,7 +436,6 @@ func (e engine) installTool(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Keep Python and tool environments under Pug's home, without project config.
 	env := os.Environ()
 	for key, value := range map[string]string{
 		"UV_CACHE_DIR":          filepath.Join(e.home, "cache"),
@@ -303,5 +462,4 @@ func (e engine) installTool(ctx context.Context, name string) (string, error) {
 	return filepath.Join(e.home, "bin", "schemathesis"), nil
 }
 
-// detailLimit bounds tool output echoed into setup results.
 const detailLimit = 300

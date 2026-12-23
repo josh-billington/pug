@@ -10,9 +10,9 @@ pug passes command arguments without a host shell. the scanners still interpret 
 
 a repository scan inspects the current working tree. it does not freeze the checkout, and it does not restrict checks to a pull request diff. only the opt-in `secrets-history` check reads git history. trufflehog makes a temporary clone inside the check workspace, and pug removes that clone after the check, including after a timeout. the check reads committed objects on every ref, not uncommitted changes. ignore rules, unsupported file types, missing lockfiles, parsing limits, and unavailable databases reduce coverage. a tool can complete with no findings because it has no applicable input.
 
-the starter opengrep rules detect a small set of suspicious patterns and can produce false positives. actionlint checks workflow syntax and metadata. neither tool is a complete security assessment.
+opengrep rules match suspicious patterns and can produce false positives. the built-in starter rules cover only a small set. actionlint checks workflow syntax and metadata. neither tool is a complete security assessment.
 
-rule packs add upstream opengrep rules that pug does not review. they can miss issues or produce false positives. `pug rules install` uses git to fetch the upstream repository, with prompts, askpass helpers, hooks, and clone templates disabled. each user fetches their own rules. pug does not ship Commons Clause packs. during composition, pug confines reads to the pack directory, skips symlinks, hidden directories, and test fixtures, and limits each selected rule file to 16 MiB. reports record the checkout commit and a SHA-256 of the composed rules. `pug diff` treats a missing finding as unverified when those rules change. these records describe the rules used. pug still trusts the upstream rules.
+rule packs add upstream opengrep rules that pug does not review. they can miss issues or produce false positives. `pug setup` fetches the default `opengrep` pack at a commit pinned in pug. `pug rules install` uses git to fetch the upstream repository, with prompts, askpass helpers, hooks, and clone templates disabled. each user fetches their own rules. pug does not ship Commons Clause packs. during composition, pug confines reads to the pack directory, skips symlinks, hidden directories, and test fixtures, and limits each selected rule file to 16 MiB. reports record the checkout commit and a SHA-256 of the composed rules. `pug diff` treats a missing finding as unverified when those rules change. these records describe the rules used. pug still trusts the upstream rules.
 
 ## tool installation
 
@@ -22,9 +22,13 @@ a matching digest confirms the downloaded bytes. pug still trusts the upstream r
 
 schemathesis uses uv with a pinned package version in a separate environment. uv can download managed Python 3.12 and resolve dependencies from its configured package index. pug does not pin those transitive dependency versions. setup disables uv project configuration and stores the environment under pug's home directory.
 
-tools on `PATH` take precedence over pug's installations. setup checks whether an existing tool runs. it does not upgrade that tool or enforce the catalog version. setup does not run an installation script from a scanned repository. an ordinary scan does not invoke setup.
+tools on `PATH` take precedence over pug's installations. setup checks whether an existing tool runs. it does not upgrade that tool or enforce the catalog version. setup does not run an installation script from a scanned repository. a scan invokes setup only when you pass `--setup`.
 
-`setup --with-zap` can pull a digest-pinned image through Docker. setup does not install Docker or git, change group membership, or start system services. native scanner setup can complete without either tool.
+the release installer downloads pug over HTTPS and compares it with the SHA-256 digest from the same release. that detects a damaged download. it does not protect against a compromised release.
+
+`pug setup --skill` writes only the skill files listed in [install the agent skill](setup.md#install-the-agent-skill), and backups beside them.
+
+`setup --with-zap`, or a `zap` check with `--setup`, can pull a digest-pinned image through Docker. setup does not install Docker or git, change group membership, or start system services. native scanner setup can complete without either tool.
 
 ## active application checks
 
